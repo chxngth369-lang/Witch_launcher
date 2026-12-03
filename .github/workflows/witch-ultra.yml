@@ -116,7 +116,6 @@ jobs:
           fi
           echo "Using CPU Target Flag: $CPU_FLAG"
 
-          # 1. สร้างไฟล์ CMAKE_PROJECT_INCLUDE ต่อท้าย -O3 + LoopUnroll + A16 อย่างปลอดภัย
           cat << EOF > /tmp/ultra_opt.cmake
           if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
             set(CMAKE_BUILD_TYPE Release CACHE STRING "Optimized Release" FORCE)
@@ -152,7 +151,6 @@ jobs:
           EOF
           chmod +x /tmp/xcwrap/cmake
 
-          # 2. ปลดล็อกตัวกั้นชิปเก่า A11/A10 เพื่อให้ใช้คำสั่งฮาร์ดแวร์ ARMv8.3+ Atomics บน A16 ได้เต็มสปีด
           python3 - << 'EOF'
           import os, re
 
@@ -177,9 +175,8 @@ jobs:
                               if new_txt != txt:
                                   with open(p, "w", encoding="utf-8") as f:
                                       f.write(new_txt)
-                                  print("Unlocked ARMv8.3+ hardware atomics for modern Apple Silicon in:", p)
+                                  print("Unlocked ARMv8.3+ hardware atomics in:", p)
 
-          # 3. เปิด -O3 ใน Xcode Project ของ Natives, ปลดล็อก 120Hz และลดความหน่วง CAMetalLayer
           if os.path.isdir("Natives"):
               for root, _, files in os.walk("Natives"):
                   if "external" in root or "build" in root:
@@ -239,6 +236,254 @@ jobs:
                                   f.write(code)
                               print("Tuned Metal/FrameGen Pacing in:", p)
           EOF
+
+      - name: 5.5 แพตช์ซ่อมบั๊กกดช่อง Hotbar 1-9 ในซอร์สโค้ดต้นฉบับ (FSR-Aware)
+        run: |
+          cat << 'EOF' > /tmp/patch_hotbar.py
+          import os, re
+
+          if not os.path.isdir("Natives"):
+              raise SystemExit(0)
+
+          patched_bridge = False
+
+          # 1. ผ่าตัดฟังก์ชัน callback_SurfaceViewController_touchHotbar ใน input_bridge_v3.m
+          for root, _, files in os.walk("Natives"):
+              if "external" in root or "build" in root:
+                  continue
+              for fn in files:
+                  if not fn.endswith((".m", ".mm", ".c")):
+                      continue
+                  p = os.path.join(root, fn)
+                  with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                      code = f.read()
+
+                  m = re.search(r"\bint\s+callback_SurfaceViewController_touchHotbar\s*\(([^)]*)\)\s*\{", code)
+                  if not m or "WITCH_FSR_HOTBAR_PATCH" in code:
+                      continue
+
+                  params_raw = m.group(1).strip()
+                  fn_start = m.start()
+                  brace_start = code.find("{", m.end() - 1)
+                  depth = 0
+                  fn_end = -1
+                  for idx in range(brace_start, len(code)):
+                      if code[idx] == "{":
+                          depth += 1
+                      elif code[idx] == "}":
+                          depth -= 1
+                          if depth == 0:
+                              fn_end = idx + 1
+                              break
+                  if fn_end == -1:
+                      continue
+
+                  orig_fn = code[fn_start:fn_end]
+                  renamed_orig = re.sub(
+                      r"\bint\s+callback_SurfaceViewController_touchHotbar\b",
+                      "static int __attribute__((unused)) _witch_orig_touchHotbar",
+                      orig_fn,
+                      count=1
+                  )
+
+                  # ดึงชื่อตัวแปรพารามิเตอร์ตัวที่ 1 และ 2 (เช่น x, y หรือ CGPoint)
+                  parts = [s.strip() for s in params_raw.split(",") if s.strip()]
+                  is_two_nums = (len(parts) == 2)
+                  if is_two_nums:
+                      px = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", parts[0])[-1]
+                      py = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", parts)[-1]
+                      xy_extract = f"double _rx = (double)({px}); double _ry = (double)({py});"
+                  else:
+                      pt_name = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", parts[0])[-1]
+                      xy_extract = f"double _rx = (double)({pt_name}.x); double _ry = (double)({pt_name}.y);"
+
+                  grab_guard = "if (!isGrabbing) return -1;" if "isGrabbing" in orig_fn else ""
+                  win_w_expr = "windowWidth" if "windowWidth" in code else ("savedWidth" if "savedWidth" in code else "0")
+                  win_h_expr = "windowHeight" if "windowHeight" in code else ("savedHeight" if "savedHeight" in code else "0")
+                  sav_w_expr = "savedWidth" if "savedWidth" in code else win_w_expr
+                  sav_h_expr = "savedHeight" if "savedHeight" in code else win_h_expr
+
+                  new_block = f"""
+          // WITCH_FSR_HOTBAR_PATCH
+          #import <UIKit/UIKit.h>
+          #import <QuartzCore/QuartzCore.h>
+          #include <sys/stat.h>
+
+          static double g_witchLastTouchU = -1.0;
+          static double g_witchLastTouchV = -1.0;
+          static double g_witchLastTouchTime = 0.0;
+
+          void witch_setLastTouchNorm(double u, double v) {{
+              if (u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0) {{
+                  g_witchLastTouchU = u;
+                  g_witchLastTouchV = v;
+                  g_witchLastTouchTime = CACurrentMediaTime();
+              }}
+          }}
+
+          static int witch_readLiveGuiScale(void) {{
+              static int s_cachedScale = 0;
+              static double s_lastCheck = 0.0;
+              double now = CACurrentMediaTime();
+              if (now - s_lastCheck < 2.0) return s_cachedScale;
+              s_lastCheck = now;
+
+              @autoreleasepool {{
+                  NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+                  const char *envDirs[] = {{ "POJAV_GAME_DIR", "GAME_DIRECTORY", "MC_GAME_DIR" }};
+                  for (int i = 0; i < 3; i++) {{
+                      const char *d = getenv(envDirs[i]);
+                      if (d && d[0]) {{
+                          [candidates addObject:[[NSString stringWithUTF8String:d] stringByAppendingPathComponent:@"options.txt"]];
+                      }}
+                  }}
+                  const char *home = getenv("POJAV_HOME");
+                  NSString *baseDir = (home && home[0]) ? [NSString stringWithUTF8String:home]
+                      : [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+                  if (baseDir) {{
+                      [candidates addObject:[baseDir stringByAppendingPathComponent:@"minecraft/options.txt"]];
+                      [candidates addObject:[baseDir stringByAppendingPathComponent:@".minecraft/options.txt"]];
+                      NSString *instRoot = [baseDir stringByAppendingPathComponent:@"instances"];
+                      NSArray *subs = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:instRoot error:nil];
+                      for (NSString *sub in subs) {{
+                          [candidates addObject:[[instRoot stringByAppendingPathComponent:sub] stringByAppendingPathComponent:@"options.txt"]];
+                          [candidates addObject:[[[instRoot stringByAppendingPathComponent:sub] stringByAppendingPathComponent:@".minecraft"] stringByAppendingPathComponent:@"options.txt"]];
+                      }}
+                  }}
+
+                  NSString *bestPath = nil;
+                  time_t bestMtime = 0;
+                  for (NSString *cand in candidates) {{
+                      struct stat st;
+                      if (stat([cand fileSystemRepresentation], &st) == 0) {{
+                          if (bestPath == nil || st.st_mtime >= bestMtime) {{
+                              bestMtime = st.st_mtime;
+                              bestPath = cand;
+                          }}
+                      }}
+                  }}
+
+                  if (bestPath) {{
+                      NSString *content = [NSString stringWithContentsOfFile:bestPath encoding:NSUTF8StringEncoding error:nil];
+                      if (content) {{
+                          for (NSString *line in [content componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {{
+                              if ([line hasPrefix:@"guiScale:"]) {{
+                                  int val = [[line substringFromIndex:9] intValue];
+                                  if (val >= 0 && val <= 10) s_cachedScale = val;
+                                  break;
+                              }}
+                          }}
+                      }}
+                  }}
+              }}
+              return s_cachedScale;
+          }}
+
+          {renamed_orig}
+
+          int callback_SurfaceViewController_touchHotbar({params_raw}) {{
+              {grab_guard}
+              {xy_extract}
+
+              CGSize scrPts = UIScreen.mainScreen.bounds.size;
+              double ptsW = scrPts.width >= scrPts.height ? scrPts.width : scrPts.height;
+              double ptsH = scrPts.width >= scrPts.height ? scrPts.height : scrPts.width;
+              double natScale = UIScreen.mainScreen.scale > 0 ? UIScreen.mainScreen.scale : 2.0;
+              double physW = ptsW * natScale;
+              double physH = ptsH * natScale;
+
+              int mcW = (int)({win_w_expr});
+              int mcH = (int)({win_h_expr});
+              if (mcW <= 0 || mcH <= 0) {{
+                  mcW = (int)({sav_w_expr});
+                  mcH = (int)({sav_h_expr});
+              }}
+              if (mcW <= 0 || mcH <= 0) {{
+                  mcW = (int)physW;
+                  mcH = (int)physH;
+              }}
+
+              double u = -1.0, v = -1.0;
+              if ((CACurrentMediaTime() - g_witchLastTouchTime) < 0.15 && g_witchLastTouchU >= 0.0) {{
+                  u = g_witchLastTouchU;
+                  v = g_witchLastTouchV;
+              }} else {{
+                  int savW = (int)({sav_w_expr});
+                  int savH = (int)({sav_h_expr});
+                  if (_rx <= ptsW + 2.0 && _ry <= ptsH + 2.0 && (_ry > ptsH * 0.65 || physH > ptsH * 1.5)) {{
+                      u = _rx / ptsW;
+                      v = _ry / ptsH;
+                  }} else if (savW > 0 && savH > 0 && _rx <= savW + 2.0 && _ry <= savH + 2.0 && savW < physW * 0.95) {{
+                      u = _rx / (double)savW;
+                      v = _ry / (double)savH;
+                  }} else {{
+                      u = _rx / physW;
+                      v = _ry / physH;
+                  }}
+              }}
+
+              int gs = witch_readLiveGuiScale();
+              int scale = 1;
+              while (scale != gs && scale < mcW && scale < mcH
+                     && (mcW / (scale + 1)) >= 320 && (mcH / (scale + 1)) >= 240) {{
+                  scale++;
+              }}
+
+              double uHalf = (91.0 * (double)scale) / (double)mcW;
+              double uLeft = 0.5 - uHalf;
+              double uRight = 0.5 + uHalf;
+              double vTop = 1.0 - (26.0 * (double)scale) / (double)mcH;
+
+              if (u < uLeft || u > uRight || v < vTop || v > 1.02) {{
+                  return -1;
+              }}
+
+              int slot = (int)(((u - uLeft) / (uRight - uLeft)) * 9.0);
+              if (slot < 0) slot = 0;
+              if (slot > 8) slot = 8;
+              return 49 + slot; // GLFW_KEY_1 (49) .. GLFW_KEY_9 (57)
+          }}
+          """
+                  code = code[:fn_start] + new_block + code[fn_end:]
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.write(code)
+                  patched_bridge = True
+                  print("Patched FSR-aware callback_SurfaceViewController_touchHotbar in:", p)
+
+          # 2. ดักเก็บสัดส่วนนิ้วแท้ (0.0-1.0) จาก UITouch ใน SurfaceViewController.m
+          if patched_bridge:
+              for root, _, files in os.walk("Natives"):
+                  if "external" in root or "build" in root:
+                      continue
+                  for fn in files:
+                      if not fn.endswith((".m", ".mm")):
+                          continue
+                      p = os.path.join(root, fn)
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          code = f.read()
+                      if "callback_SurfaceViewController_touchHotbar" not in code or "WITCH_FSR_HOTBAR_PATCH" in code:
+                          continue
+                      orig = code
+                      code = "extern void witch_setLastTouchNorm(double u, double v);\n" + code
+                      hook = (
+                          "{\n"
+                          "    UITouch *_wt = [touches anyObject];\n"
+                          "    if (_wt && _wt.view && _wt.view.bounds.size.width > 1.0 && _wt.view.bounds.size.height > 1.0) {\n"
+                          "        CGPoint _wp = [_wt locationInView:_wt.view];\n"
+                          "        witch_setLastTouchNorm(_wp.x / _wt.view.bounds.size.width, _wp.y / _wt.view.bounds.size.height);\n"
+                          "    }\n"
+                      )
+                      code = re.sub(
+                          r"(-\s*\(void\)\s*touchesBegan\s*:\s*\([^)]*\)\s*touches\s+withEvent\s*:\s*\([^)]*\)\s*\w+\s*)\{",
+                          r"\1" + hook,
+                          code
+                      )
+                      if code != orig:
+                          with open(p, "w", encoding="utf-8") as f:
+                              f.write(code)
+                          print("Hooked exact UITouch normalized coordinates in:", p)
+          EOF
+          python3 /tmp/patch_hotbar.py
 
       - name: 6. เตรียมตัวซ่อมไฟล์ StikJIT.swiftinterface อัตโนมัติ
         run: |
@@ -322,11 +567,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ultra-v${{ github.run_number }}
-          name: "Witch Ultra MobileGlues+FG #${{ github.run_number }} (${{ inputs.cpu_target }})"
+          name: "Witch Ultra MobileGlues+FG+HotbarFix #${{ github.run_number }} (${{ inputs.cpu_target }})"
           body: |
-            - **CPU Target:** `${{ inputs.cpu_target }}` (Unlocked ARMv8.3+ Hardware LSE Atomics)
+            - **CPU Target:** `${{ inputs.cpu_target }}` (ARMv8.3+ Hardware Atomics)
             - **Frame Pacing Mode:** `${{ inputs.frame_pacing }}`
             - **MobileGlues + SPIRV-Cross + FrameGen Engine:** `Release -O3 + LoopUnroll`
+            - **FSR-Aware Dynamic Hotbar Fix:** `Enabled`
             - **TrollStore Entitlements:** `${{ inputs.trollstore }}`
           files: artifacts/*.ipa
 
