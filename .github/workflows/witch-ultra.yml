@@ -57,11 +57,24 @@ jobs:
       INPUT_TGLMT: ${{ inputs.rebuild_tglmt }}
       INPUT_LITE: ${{ inputs.lite_mode }}
       INPUT_TROLLSTORE: ${{ inputs.trollstore }}
+
     steps:
-      - name: 1. ดึงซอร์สโค้ด Witch Launcher พร้อม Submodules
+      - name: 1. ดึงซอร์สโค้ด Witch Launcher (พร้อมระบบซ่อม Submodule ที่ลิงก์ตายอัตโนมัติ)
         uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: false
+
+      - name: 1.1 ซิงก์ Submodules แบบข้ามตัวที่ต้นทางลบไปแล้ว
+        run: |
+          git submodule sync --recursive
+          # ดึง Submodule ชั้นแรกทั้งหมดก่อน
+          git submodule update --init --depth 1 || git submodule update --init || true
+          # ดึง Submodule ชั้นในทีละตัว ถ้าตัวไหน ref ตาย (เช่น MobileGL/glslang) ให้ดึงโค้ดล่าสุดมาใส่แทนไม่ให้บิลด์พัง
+          git submodule foreach '
+            git submodule update --init --recursive --depth 1 || \
+            git submodule update --init --recursive || \
+            git submodule foreach "git fetch --depth 1 origin HEAD && git checkout FETCH_HEAD || true" || true
+          '
 
       - name: 2. ตั้งค่า JDK 8 สำหรับระบบ Build
         uses: actions/setup-java@v4
@@ -82,7 +95,8 @@ jobs:
       - name: 5. คอมไพล์เรนเดอร์ TGLMT ใหม่แบบอัด Optimization สูงสุด
         if: env.INPUT_TGLMT == 'true'
         run: |
-          git clone --depth 1 --recursive https://github.com/Witch-Launcher/TGLMT.git /tmp/tglmt-src
+          git clone --depth 1 https://github.com/Witch-Launcher/TGLMT.git /tmp/tglmt-src
+          git -C /tmp/tglmt-src submodule update --init --recursive --depth 1 || git -C /tmp/tglmt-src submodule update --init --recursive || true
           IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 
           OPT_FLAGS="-O3 -flto=thin -DNDEBUG -fno-math-errno"
@@ -134,7 +148,6 @@ jobs:
           fps = os.environ.get("INPUT_FPS", "none")
           lite = os.environ.get("INPUT_LITE", "false") == "true"
 
-          # 1. แพตช์ CAMetalLayer และ CADisplayLink ในโฟลเดอร์ Natives อย่างปลอดภัย
           if os.path.isdir("Natives"):
               for root, _, files in os.walk("Natives"):
                   for fname in files:
@@ -166,7 +179,6 @@ jobs:
                               f.write(code)
                           print(f"Patched Metal/DisplayLink in: {fpath}")
 
-          # 2. โหมด Lite: ตัดชุดภาษาที่ไม่ได้ใช้ออก เก็บเฉพาะภาษาหลักและภาษาไทย
           if lite:
               keep_langs = {"Base.lproj", "en.lproj", "th.lproj", "vi.lproj"}
               for root, dirs, _ in os.walk("."):
