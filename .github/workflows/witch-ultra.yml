@@ -50,7 +50,7 @@ permissions:
 
 jobs:
   build-ultra-ipa:
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       INPUT_CPU: ${{ inputs.cpu_target }}
       INPUT_FPS: ${{ inputs.fps_lock }}
