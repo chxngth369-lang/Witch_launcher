@@ -73,9 +73,8 @@ jobs:
           distribution: 'zulu'
           java-version: '8'
 
-      - name: 2.1 ลงทะเบียนพาธ JDK 8 และเลือก Xcode เวอร์ชันเสถียร
+      - name: 2.1 ลงทะเบียนพาธ JDK 8 และตรวจสอบ Xcode
         run: |
-          # เลือก Xcode 16.x ถ้าระบบมีหลายเวอร์ชัน เพื่อความเข้ากันได้สูงสุดกับ StikJIT (ถ้าไม่มีใช้ตัวหลักของเครื่อง)
           XCODE_16=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$XCODE_16" ]; then
             sudo xcode-select -s "$XCODE_16/Contents/Developer"
@@ -152,49 +151,27 @@ jobs:
             fi
           fi
 
-      - name: 6. จูน Metal Layer และแก้บั๊ก StikJIT Swift Module ชนกับ Xcode 26
+      - name: 6. จูน Metal Layer และแก้ตั้งค่า StikJIT Swift Interface อย่างปลอดภัย
         run: |
           python3 - << 'EOF'
           import os, re
 
-          # 1. แก้ปัญหา StikJIT module name collision บน Xcode 26 (ปิด BUILD_LIBRARY_FOR_DISTRIBUTION และ Explicit Modules)
-          swift_fix_flags = " BUILD_LIBRARY_FOR_DISTRIBUTION=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO COMPILER_INDEX_STORE_ENABLE=NO"
+          # 1. ปิด BUILD_LIBRARY_FOR_DISTRIBUTION เฉพาะในไฟล์คอนฟิกโปรเจกต์ (.yml / .pbxproj / .xcconfig) โดยไม่แตะ Makefile
           for root, _, files in os.walk("."):
               if ".git" in root or "depends" in root:
                   continue
               for fn in files:
-                  p = os.path.join(root, fn)
-                  # แพตช์ Makefile และสคริปต์ที่สั่ง xcodebuild ของ jit-helper / StikJIT
-                  if fn == "Makefile" or fn.endswith(".sh"):
-                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                          txt = f.read()
-                      if "xcodebuild" in txt and ("jit-helper" in txt or "StikJIT" in txt or "WitchJIT" in txt):
-                          new_txt = re.sub(
-                              r"(xcodebuild\b[^\n\\]*)",
-                              lambda m: m.group(1) if "BUILD_LIBRARY_FOR_DISTRIBUTION" in m.group(1) else m.group(1) + swift_fix_flags,
-                              txt
-                          )
-                          if new_txt != txt:
-                              with open(p, "w", encoding="utf-8") as f:
-                                  f.write(new_txt)
-                              print("Patched xcodebuild Swift flags in:", p)
-                  # แพตช์ไฟล์ project.yml / Package.swift / .pbxproj ของ StikJIT ที่เปิด BUILD_LIBRARY_FOR_DISTRIBUTION = YES
-                  if fn.endswith((".yml", ".yaml", ".pbxproj", ".xcconfig")):
+                  if fn.endswith((".yml", ".yaml", ".pbxproj", ".xcconfig")) and "witch-ultra" not in fn:
+                      p = os.path.join(root, fn)
                       with open(p, "r", encoding="utf-8", errors="ignore") as f:
                           txt = f.read()
                       if "BUILD_LIBRARY_FOR_DISTRIBUTION" in txt:
-                          new_txt = re.sub(r"BUILD_LIBRARY_FOR_DISTRIBUTION\s*[:=]\s*(YES|true|\"YES\")", "BUILD_LIBRARY_FOR_DISTRIBUTION = NO" if fn.endswith((".pbxproj", ".xcconfig")) else "BUILD_LIBRARY_FOR_DISTRIBUTION: NO", txt)
+                          rep = "BUILD_LIBRARY_FOR_DISTRIBUTION = NO" if fn.endswith((".pbxproj", ".xcconfig")) else "BUILD_LIBRARY_FOR_DISTRIBUTION: NO"
+                          new_txt = re.sub(r"BUILD_LIBRARY_FOR_DISTRIBUTION\s*[:=]\s*(YES|true|\"YES\")", rep, txt)
                           if new_txt != txt:
                               with open(p, "w", encoding="utf-8") as f:
                                   f.write(new_txt)
                               print("Disabled BUILD_LIBRARY_FOR_DISTRIBUTION in:", p)
-                  # แพตช์โค้ด Swift ของ StikJIT ไม่ให้ต้องระบุ StikJIT. ซ้ำหน้า DeveloperDiskImageService
-                  if fn.endswith(".swift") and ("StikJIT" in root or "JIT" in root):
-                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                          txt = f.read()
-                      if "enum StikJIT" in txt:
-                          # ถ้าไฟล์อื่นอ้างอิงผ่าน Module StikJIT ชนกับ enum StikJIT
-                          pass
 
           # 2. จูน CAMetalLayer และ CADisplayLink ในโฟลเดอร์ Natives
           fps = os.environ.get("INPUT_FPS", "none")
@@ -231,18 +208,22 @@ jobs:
 
       - name: 7. คอมไพล์ตัวแอปหลักและสร้างไฟล์ .ipa
         run: |
-          # สร้าง Wrapper ดักคำสั่ง xcodebuild ทุกตัวให้ปิด Explicit Modules ป้องกันบั๊ก StikJIT บน Xcode 26 แบบ 100%
+          # สร้าง Wrapper ส่งแฟล็กแก้บั๊ก Swift Explicit Modules บน Xcode 26 เฉพาะตอนสั่ง Build เท่านั้น
           mkdir -p /tmp/xcwrap
           REAL_XCODEBUILD=$(xcrun --find xcodebuild)
-          cat << EOF > /tmp/xcwrap/xcodebuild
+          cat << 'EOF' > /tmp/xcwrap/xcodebuild
           #!/bin/bash
-          for arg in "\$@"; do
-            if [[ "\$arg" == "-version" || "\$arg" == "-showsdks" || "\$arg" == "-list" ]]; then
-              exec "$REAL_XCODEBUILD" "\$@"
-            fi
+          REAL_XC="__REAL_XC__"
+          for arg in "$@"; do
+            case "$arg" in
+              -version|-showsdks|-list|-downloadComponent|-find*|-help)
+                exec "$REAL_XC" "$@"
+                ;;
+            esac
           done
-          exec "$REAL_XCODEBUILD" "\$@" BUILD_LIBRARY_FOR_DISTRIBUTION=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO
+          exec "$REAL_XC" "$@" BUILD_LIBRARY_FOR_DISTRIBUTION=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO COMPILER_INDEX_STORE_ENABLE=NO
           EOF
+          sed -i '' "s|__REAL_XC__|$REAL_XCODEBUILD|g" /tmp/xcwrap/xcodebuild
           chmod +x /tmp/xcwrap/xcodebuild
           export PATH="/tmp/xcwrap:$PATH"
 
