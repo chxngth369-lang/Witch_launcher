@@ -1,0 +1,293 @@
+name: Witch Ultra Performance Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      cpu_target:
+        description: 'เลือกรุ่นชิปเพื่อจูนคำสั่ง CPU (ไม่แน่ใจเลือก generic-arm64)'
+        required: true
+        default: 'apple-a16'
+        type: choice
+        options:
+          - 'generic-arm64'
+          - 'apple-a14'
+          - 'apple-a15'
+          - 'apple-a16'
+          - 'apple-a17'
+      frame_pacing:
+        description: 'โหมดส่งเฟรมสำหรับ Frame Gen (unlocked-120hz = ลื่นสุดสำหรับ Frame Gen / 80 หรือ 60 = เน้นคุมความร้อน)'
+        required: true
+        default: 'unlocked-120hz'
+        type: choice
+        options:
+          - 'unlocked-120hz'
+          - 'none'
+          - '80'
+          - '60'
+      trollstore:
+        description: 'สร้างไฟล์สำหรับ TrollStore (ห้ามติ๊กถ้าลงผ่าน SideStore / AltStore / ESign)'
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: 'ส่งไฟล์ .ipa ขึ้นหน้า Releases ของคลังนี้เพื่อให้โหลดตรงเข้าเครื่องได้เลย'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-ultra-ipa:
+    runs-on: xcode-27
+    env:
+      INPUT_CPU: ${{ inputs.cpu_target }}
+      INPUT_PACING: ${{ inputs.frame_pacing }}
+      INPUT_TROLLSTORE: ${{ inputs.trollstore }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: 1. ดึงซอร์สโค้ดหลัก Witch Launcher
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: 1.1 ซิงก์ Submodules (รวมซอร์สโค้ด MobileGlues)
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --depth 1 -j 4 || git submodule update --init || true
+          git submodule foreach '
+            git submodule update --init --recursive --depth 1 || true
+          ' || true
+
+      - name: 2. ติดตั้ง JDK 8 (Zulu ARM64)
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'zulu'
+          java-version: '8'
+
+      - name: 2.1 ลงทะเบียนพาธ JDK 8 เข้าระบบ macOS
+        run: |
+          xcodebuild -version
+          swift --version
+          sudo mkdir -p /Library/Java/JavaVirtualMachines/zulu-8.jdk/Contents/Home
+          if [ -f "$(dirname "$JAVA_HOME")/Info.plist" ]; then
+            sudo rm -rf /Library/Java/JavaVirtualMachines/zulu-8.jdk
+            sudo ln -sfn "$(dirname "$(dirname "$JAVA_HOME")")" /Library/Java/JavaVirtualMachines/zulu-8.jdk
+          else
+            brew install --cask zulu@8 || true
+          fi
+          JDK8_PATH=$(/usr/libexec/java_home -v 1.8 2>/dev/null || echo "$JAVA_HOME")
+          echo "JAVA_HOME=$JDK8_PATH" >> "$GITHUB_ENV"
+          echo "$JDK8_PATH/bin" >> "$GITHUB_PATH"
+          javac -version
+
+      - name: 3. ติดตั้งเครื่องมือคอมไพล์บน macOS
+        run: |
+          command -v cmake >/dev/null 2>&1 || brew install cmake
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          command -v wget >/dev/null 2>&1 || brew install wget
+          command -v ldid >/dev/null 2>&1 || brew install ldid
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: 4. ดาวน์โหลดชุด JRE พื้นฐานของโปรเจกต์
+        run: make jre-download JAVA_HOME="$JAVA_HOME"
+
+      - name: 5. จูน MobileGlues + Frame Gen Engine + CAMetalLayer สำหรับชิป A16
+        run: |
+          CPU_FLAG=""
+          if [ "$INPUT_CPU" != "generic-arm64" ] && xcrun --sdk iphoneos clang -arch arm64 -mcpu="$INPUT_CPU" -x c -c /dev/null -o /dev/null 2>/dev/null; then
+            CPU_FLAG="-mcpu=$INPUT_CPU"
+          fi
+          echo "CPU_FLAG=$CPU_FLAG" >> "$GITHUB_ENV"
+
+          python3 - << 'EOF'
+          import os, re
+
+          cpu_flag = os.environ.get("CPU_FLAG", "").strip()
+          pacing = os.environ.get("INPUT_PACING", "unlocked-120hz").strip()
+          cmake_opts = (
+              f"add_compile_options(-O3 -DNDEBUG -fno-math-errno -funroll-loops -flto=thin {cpu_flag})\n"
+              "add_link_options(-flto=thin)\n"
+          )
+
+          # 1. ฝัง -O3 + Loop Unrolling + ThinLTO + รุ่นชิป ลงใน CMake ของ Natives (Frame Gen) และ MobileGlues ทุกจุด
+          for root, _, files in os.walk("."):
+              if ".git" in root or "depends" in root:
+                  continue
+              if "CMakeLists.txt" in files:
+                  norm_root = root.replace("\\", "/")
+                  if norm_root in ("./Natives", "Natives") or "MobileGlues" in norm_root or "MobileGL" in norm_root:
+                      p = os.path.join(root, "CMakeLists.txt")
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          txt = f.read()
+                      if "-flto=thin" not in txt:
+                          new_txt, n = re.subn(r"(project\s*\([^)]*\))", r"\1\n" + cmake_opts, txt, count=1, flags=re.IGNORECASE)
+                          if n == 0:
+                              new_txt = cmake_opts + txt
+                          with open(p, "w", encoding="utf-8") as f:
+                              f.write(new_txt)
+                          print("Injected Ultra A16/ThinLTO flags into:", p)
+
+          # 2. เปิด -O3 + ThinLTO ในโปรเจกต์ Xcode ของ Natives และปลดล็อก 120Hz ใน Info.plist
+          if os.path.isdir("Natives"):
+              for root, _, files in os.walk("Natives"):
+                  for fn in files:
+                      p = os.path.join(root, fn)
+                      if fn == "project.pbxproj":
+                          with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                              pbx = f.read()
+                          new_pbx = pbx.replace("GCC_OPTIMIZATION_LEVEL = s;", "GCC_OPTIMIZATION_LEVEL = 3;\n\t\t\t\tLLVM_LTO = YES_THIN;")
+                          if new_pbx != pbx:
+                              with open(p, "w", encoding="utf-8") as f:
+                                  f.write(new_pbx)
+                              print("Enabled Xcode -O3 + ThinLTO in:", p)
+                      elif fn.endswith("Info.plist") and "build" not in root:
+                          with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                              plist = f.read()
+                          if "CADisableMinimumFrameDurationOnPhone" not in plist and "</dict>" in plist:
+                              new_plist = re.sub(
+                                  r"(\s*</dict>\s*</plist>)",
+                                  r"\n\t<key>CADisableMinimumFrameDurationOnPhone</key>\n\t<true/>\1",
+                                  plist,
+                                  count=1
+                              )
+                              if new_plist != plist:
+                                  with open(p, "w", encoding="utf-8") as f:
+                                      f.write(new_plist)
+                                  print("Unlocked High-Refresh Frame Pacing in:", p)
+
+          # 3. ลดความหน่วงของ CAMetalLayer และตั้งจังหวะส่งเฟรมสำหรับ Frame Gen
+          if os.path.isdir("Natives"):
+              for root, _, files in os.walk("Natives"):
+                  if "external" in root or "build" in root:
+                      continue
+                  for fname in files:
+                      if not fname.endswith((".m", ".mm")):
+                          continue
+                      fpath = os.path.join(root, fname)
+                      with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                          code = f.read()
+                      orig = code
+                      if "CAMetalLayer" in code and "presentsWithTransaction" not in code:
+                          code = re.sub(
+                              r"(\b([A-Za-z0-9_.\->]*[Ll]ayer[A-Za-z0-9_]*)\.pixelFormat\s*=\s*[^;]+;)",
+                              r"\1\n    \2.presentsWithTransaction = NO;",
+                              code,
+                              count=1
+                          )
+                      if pacing != "none" and "CADisplayLink" in code and "preferredFrameRateRange" not in code:
+                          if pacing == "unlocked-120hz":
+                              range_expr = "CAFrameRateRangeMake(60, 120, 120)"
+                          else:
+                              range_expr = f"CAFrameRateRangeMake({pacing}, {pacing}, {pacing})"
+                          code = re.sub(
+                              r"(\b([A-Za-z0-9_.\->]+)\s*=\s*\[CADisplayLink\s+displayLinkWithTarget:[^;]+;)",
+                              rf"\1\n    if (@available(iOS 15.0, *)) {{ \2.preferredFrameRateRange = {range_expr}; }}",
+                              code,
+                              count=1
+                          )
+                      if code != orig:
+                          with open(fpath, "w", encoding="utf-8") as f:
+                              f.write(code)
+                          print("Tuned Metal/FrameGen Pacing in:", fpath)
+          EOF
+
+      - name: 6. เตรียมตัวซ่อมไฟล์ StikJIT.swiftinterface อัตโนมัติ
+        run: |
+          cat << 'EOF' > /tmp/fix_stikjit.py
+          import os, re
+
+          ws = os.environ.get("GITHUB_WORKSPACE", ".")
+          for root, _, files in os.walk(ws):
+              if ".git" in root or "StikJIT" not in root:
+                  continue
+              for fn in files:
+                  if not fn.endswith(".swiftinterface"):
+                      continue
+                  p = os.path.join(root, fn)
+                  try:
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          lines = f.readlines()
+                  except Exception:
+                      continue
+                  if any("PATCHED_STIKJIT_SHADOWING" in l for l in lines):
+                      continue
+                  new_lines = []
+                  changed = False
+                  for line in lines:
+                      if line.lstrip().startswith("//"):
+                          new_lines.append(line)
+                      else:
+                          nl = re.sub(r"(?<![.\w])StikJIT\.", "", line)
+                          if nl != line:
+                              changed = True
+                          new_lines.append(nl)
+                  if changed:
+                      new_lines.append("\n// PATCHED_STIKJIT_SHADOWING\n")
+                      with open(p, "w", encoding="utf-8") as f:
+                          f.writelines(new_lines)
+                      print("Fixed StikJIT swiftinterface:", p)
+          EOF
+          python3 /tmp/fix_stikjit.py
+
+          mkdir -p /tmp/xcwrap
+          REAL_XC=$(xcrun --find xcodebuild)
+          cat << EOF > /tmp/xcwrap/xcodebuild
+          #!/bin/bash
+          python3 /tmp/fix_stikjit.py >/dev/null 2>&1 || true
+          exec "$REAL_XC" "\$@"
+          EOF
+          chmod +x /tmp/xcwrap/xcodebuild
+          echo "/tmp/xcwrap" >> "$GITHUB_PATH"
+
+      - name: 7. คอมไพล์ตัวแอปหลักและสร้างไฟล์ .ipa
+        run: |
+          EXTRA_ARGS=""
+          if [ "$INPUT_TROLLSTORE" = "true" ]; then
+            EXTRA_ARGS="TROLLSTORE_JIT_ENT=1"
+          fi
+
+          set +e
+          make -j"$(sysctl -n hw.ncpu)" package JAVA_HOME="$JAVA_HOME" $EXTRA_ARGS 2>&1 | tee /tmp/build.log
+          MAKE_STATUS=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$MAKE_STATUS" -ne 0 ]; then
+            grep -n -E -C 3 "(error:|Error |make: \*\*\*)" /tmp/build.log | tail -n 120 > /tmp/error-summary.txt || tail -n 120 /tmp/build.log > /tmp/error-summary.txt
+            cat /tmp/error-summary.txt
+            exit "$MAKE_STATUS"
+          fi
+
+          mkdir -p artifacts
+          find . -maxdepth 3 -name "*.ipa" ! -path "./artifacts/*" -exec cp -f {} artifacts/ \; || true
+          ls -lh artifacts/
+
+      - name: 8. อัปโหลดไฟล์ .ipa เก็บไว้ใน Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Witch-Ultra-MG-${{ inputs.cpu_target }}-IPA
+          path: artifacts/*.ipa
+          if-no-files-found: error
+
+      - name: 9. สร้างหน้าดาวน์โหลดไฟล์ .ipa ตรงในแท็บ Releases
+        if: inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ultra-v${{ github.run_number }}
+          name: "Witch Ultra MobileGlues+FG #${{ github.run_number }} (${{ inputs.cpu_target }})"
+          body: |
+            - **CPU Target:** `${{ inputs.cpu_target }}`
+            - **Frame Pacing Mode:** `${{ inputs.frame_pacing }}`
+            - **MobileGlues + FrameGen Engine (-O3 + Unroll + ThinLTO):** `Enabled`
+            - **TrollStore Entitlements:** `${{ inputs.trollstore }}`
+          files: artifacts/*.ipa
+
+      - name: 10. ส่งบันทึกข้อผิดพลาดขึ้นหน้า Releases กรณีบิลด์ไม่ผ่าน
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: debug-log-${{ github.run_number }}
+          name: "Build Error Log #${{ github.run_number }}"
+          prerelease: true
+          body_path: /tmp/error-summary.txt
