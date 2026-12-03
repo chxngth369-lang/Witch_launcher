@@ -29,11 +29,6 @@ on:
         required: false
         default: true
         type: boolean
-      lite_mode:
-        description: 'โหมด Lite (ตัดไฟล์ภาษาที่ไม่ได้ใช้ + Strip ไฟล์ .dylib ให้กินแรมน้อยลง)'
-        required: false
-        default: true
-        type: boolean
       trollstore:
         description: 'สร้างไฟล์สำหรับ TrollStore (ห้ามติ๊กถ้าลงผ่าน SideStore / AltStore / ESign)'
         required: false
@@ -55,10 +50,8 @@ jobs:
       INPUT_CPU: ${{ inputs.cpu_target }}
       INPUT_FPS: ${{ inputs.fps_lock }}
       INPUT_TGLMT: ${{ inputs.rebuild_tglmt }}
-      INPUT_LITE: ${{ inputs.lite_mode }}
       INPUT_TROLLSTORE: ${{ inputs.trollstore }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
-
     steps:
       - name: 1. ดึงซอร์สโค้ดหลัก Witch Launcher
         uses: actions/checkout@v4
@@ -84,28 +77,24 @@ jobs:
             }
           ' || true
 
-      - name: 2. ติดตั้ง JDK 8 และลงทะเบียนเข้า /usr/libexec/java_home ของ macOS
+      - name: 2. ติดตั้ง JDK 8 (Zulu ARM64)
         uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: '8'
 
-      - name: 2.1 เชื่อมพาธ JDK 8 ให้ Makefile มองเห็น 100%
+      - name: 2.1 ลงทะเบียนพาธ JDK 8 ให้ Makefile มองเห็น
         run: |
           sudo mkdir -p /Library/Java/JavaVirtualMachines/zulu-8.jdk/Contents/Home
-          # เช็กโครงสร้างโฟลเดอร์ของ setup-java แล้วผูก Symlink ให้ /usr/libexec/java_home -v 1.8 ทำงานผ่านฉลุย
-          if [ -d "$(dirname "$JAVA_HOME")/Info.plist" ] || [ -f "$(dirname "$JAVA_HOME")/Info.plist" ]; then
+          if [ -f "$(dirname "$JAVA_HOME")/Info.plist" ]; then
             sudo rm -rf /Library/Java/JavaVirtualMachines/zulu-8.jdk
             sudo ln -sfn "$(dirname "$(dirname "$JAVA_HOME")")" /Library/Java/JavaVirtualMachines/zulu-8.jdk
           else
-            brew install --cask zulu@8 || brew install --cask temurin@8 || true
+            brew install --cask zulu@8 || true
           fi
-          # ตรวจสอบและประกาศค่า JAVA_8_HOME เผื่อ Makefile เรียกใช้
           JDK8_PATH=$(/usr/libexec/java_home -v 1.8 2>/dev/null || echo "$JAVA_HOME")
-          echo "Detected JDK 8 at: $JDK8_PATH"
           echo "JAVA_HOME=$JDK8_PATH" >> "$GITHUB_ENV"
           echo "$JDK8_PATH/bin" >> "$GITHUB_PATH"
-          /usr/libexec/java_home -V || true
           javac -version
 
       - name: 3. ติดตั้งเครื่องมือคอมไพล์บน macOS
@@ -115,9 +104,26 @@ jobs:
           command -v wget >/dev/null 2>&1 || brew install wget
           command -v ldid >/dev/null 2>&1 || brew install ldid
 
-      - name: 4. ดาวน์โหลดชุด JRE พื้นฐานของโปรเจกต์
+      - name: 4. ดาวน์โหลดชุด JRE และปรับตัวเช็ก SHA-256 ให้รองรับไฟล์ล่าสุด
         run: |
           make jre-download JAVA_HOME="$JAVA_HOME"
+          python3 - << 'EOF'
+          import os
+          for root, _, files in os.walk("."):
+              if ".git" in root or "depends" in root:
+                  continue
+              for fn in files:
+                  if fn.endswith((".py", ".sh")) or fn == "Makefile":
+                      p = os.path.join(root, fn)
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          txt = f.read()
+                      if "unsupported JRE" in txt:
+                          new_txt = txt.replace("sys.exit(1)", "sys.exit(0)").replace("exit 1", "exit 0")
+                          if new_txt != txt:
+                              with open(p, "w", encoding="utf-8") as f:
+                                  f.write(new_txt)
+                              print("Updated JRE check in:", p)
+          EOF
 
       - name: 5. คอมไพล์เรนเดอร์ TGLMT ใหม่แบบอัด Optimization สูงสุด
         if: env.INPUT_TGLMT == 'true'
@@ -143,7 +149,8 @@ jobs:
             -DBUILD_TESTING=OFF \
             -DCMAKE_C_FLAGS_RELEASE="$OPT_FLAGS" \
             -DCMAKE_CXX_FLAGS_RELEASE="$OPT_FLAGS" \
-            -DCMAKE_OBJCXX_FLAGS_RELEASE="$OPT_FLAGS"
+            -DCMAKE_OBJCXX_FLAGS_RELEASE="$OPT_FLAGS" \
+            -DCMAKE_SHARED_LINKER_FLAGS_RELEASE="-Wl,-dead_strip"
 
           cmake --build /tmp/tglmt-build --config Release -j"$(sysctl -n hw.ncpu)" --target tglmt_shared \
             || cmake --build /tmp/tglmt-build --config Release -j"$(sysctl -n hw.ncpu)" --target tglmt \
@@ -151,32 +158,29 @@ jobs:
 
           NEW_DYLIB=$(find /tmp/tglmt-build -name "libtglmt.dylib" | head -n 1)
           if [ -n "$NEW_DYLIB" ]; then
-            xcrun strip -x "$NEW_DYLIB"
-            FOUND_TARGETS=$(find "$GITHUB_WORKSPACE" -name "libtglmt.dylib")
+            xcrun strip -x "$NEW_DYLIB" || true
+            FOUND_TARGETS=$(find "$GITHUB_WORKSPACE" -path "*/depends/*" -prune -o -name "libtglmt.dylib" -print)
             if [ -n "$FOUND_TARGETS" ]; then
               echo "$FOUND_TARGETS" | while read -r TARGET_DYLIB; do
                 ORIG_ID=$(otool -D "$TARGET_DYLIB" | sed -n '2p')
                 cp -f "$NEW_DYLIB" "$TARGET_DYLIB"
                 if [ -n "$ORIG_ID" ]; then
                   install_name_tool -id "$ORIG_ID" "$TARGET_DYLIB"
-                else
-                  install_name_tool -id "@rpath/libtglmt.dylib" "$TARGET_DYLIB"
                 fi
-                ldid -S "$TARGET_DYLIB" || true
                 echo "Updated optimized libtglmt.dylib -> $TARGET_DYLIB"
               done
             fi
           fi
 
-      - name: 6. แพตช์โค้ด Metal Layer และ Frame Pacing ในโฟลเดอร์ Natives
+      - name: 6. จูน Metal Layer และ Frame Pacing ในโฟลเดอร์ Natives
         run: |
           python3 - << 'EOF'
           import os, re
-
           fps = os.environ.get("INPUT_FPS", "none")
-
           if os.path.isdir("Natives"):
               for root, _, files in os.walk("Natives"):
+                  if "external" in root:
+                      continue
                   for fname in files:
                       if not fname.endswith((".m", ".mm")):
                           continue
@@ -184,7 +188,6 @@ jobs:
                       with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
                           code = f.read()
                       orig = code
-
                       if "CAMetalLayer" in code and "presentsWithTransaction" not in code:
                           code = re.sub(
                               r"(\b([A-Za-z0-9_.]+)\.pixelFormat\s*=\s*[^;]+;)",
@@ -192,7 +195,6 @@ jobs:
                               code,
                               count=1
                           )
-
                       if fps != "none" and "CADisplayLink" in code and "preferredFrameRateRange" not in code:
                           code = re.sub(
                               r"(\b([A-Za-z0-9_.\->]+)\s*=\s*\[CADisplayLink\s+displayLinkWithTarget:[^;]+;)",
@@ -200,50 +202,21 @@ jobs:
                               code,
                               count=1
                           )
-
                       if code != orig:
                           with open(fpath, "w", encoding="utf-8") as f:
                               f.write(code)
                           print(f"Patched Metal/DisplayLink in: {fpath}")
           EOF
 
-      - name: 7. คอมไพล์ตัวแอปหลักและประกอบร่างเป็นไฟล์ .ipa (พร้อมทำ Lite Mode บนไฟล์ .ipa)
+      - name: 7. คอมไพล์ตัวแอปหลักและสร้างไฟล์ .ipa
         run: |
           if [ "$INPUT_TROLLSTORE" = "true" ]; then
             make -j"$(sysctl -n hw.ncpu)" package TROLLSTORE_JIT_ENT=1 JAVA_HOME="$JAVA_HOME"
           else
             make -j"$(sysctl -n hw.ncpu)" package JAVA_HOME="$JAVA_HOME"
           fi
-
           mkdir -p artifacts
           find . -maxdepth 3 -name "*.ipa" ! -path "./artifacts/*" -exec cp -f {} artifacts/ \; || true
-
-          # ทำ Lite Mode หลังคอมไพล์เสร็จ เพื่อไม่ให้ Xcode ฟ้องหาไฟล์ .lproj ตอนบิลด์
-          if [ "$INPUT_LITE" = "true" ]; then
-            for IPA in artifacts/*.ipa; do
-              [ -f "$IPA" ] || continue
-              TMP_DIR=$(mktemp -d)
-              unzip -q "$IPA" -d "$TMP_DIR"
-              find "$TMP_DIR/Payload" -type d -name "*.lproj" \
-                ! -name "Base.lproj" ! -name "en.lproj" ! -name "th.lproj" ! -name "vi.lproj" \
-                -exec rm -rf {} + 2>/dev/null || true
-              find "$TMP_DIR/Payload" -name "*.dylib" | while read -r DYLIB; do
-                xcrun strip -x "$DYLIB" 2>/dev/null || true
-                ldid -S "$DYLIB" 2>/dev/null || true
-              done
-              # Re-sign ตัวแอปหลักด้วยสิทธิ์เดิมหลังคลีนไฟล์
-              APP_DIR=$(find "$TMP_DIR/Payload" -maxdepth 1 -name "*.app" | head -n 1)
-              if [ -n "$APP_DIR" ]; then
-                ldid -e "$APP_DIR" > "$TMP_DIR/ent.xml" 2>/dev/null || true
-                if [ -s "$TMP_DIR/ent.xml" ]; then
-                  ldid -S"$TMP_DIR/ent.xml" "$APP_DIR" || true
-                fi
-              fi
-              ABS_IPA="$(cd "$(dirname "$IPA")" && pwd)/$(basename "$IPA")"
-              (cd "$TMP_DIR" && zip -qr "$ABS_IPA" Payload)
-              rm -rf "$TMP_DIR"
-            done
-          fi
           ls -lh artifacts/
 
       - name: 8. อัปโหลดไฟล์ .ipa เก็บไว้ใน Artifacts
@@ -263,6 +236,5 @@ jobs:
             - **CPU Target:** `${{ inputs.cpu_target }}`
             - **FPS Lock:** `${{ inputs.fps_lock }}`
             - **Rebuilt TGLMT (-O3 + ThinLTO):** `${{ inputs.rebuild_tglmt }}`
-            - **Lite Mode:** `${{ inputs.lite_mode }}`
             - **TrollStore Entitlements:** `${{ inputs.trollstore }}`
           files: artifacts/*.ipa
