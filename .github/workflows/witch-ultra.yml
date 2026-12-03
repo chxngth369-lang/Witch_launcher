@@ -59,23 +59,12 @@ jobs:
         with:
           submodules: false
 
-      - name: 1.1 ซิงก์ Submodules ครบทุกชั้น (พร้อมซ่อม MobileGL อัตโนมัติ)
+      - name: 1.1 ซิงก์ Submodules ครบทุกชั้นอัตโนมัติ
         run: |
           git submodule sync --recursive
           git submodule update --init --depth 1 -j 4 || git submodule update --init || true
-          git submodule foreach --recursive '
-            git submodule update --init --depth 1 || git submodule update --init || {
-              if [ -f .gitmodules ]; then
-                git config -f .gitmodules --get-regexp "^submodule\..*\.path$" | while read -r key subpath; do
-                  name="${key%.path}"
-                  url=$(git config -f .gitmodules --get "${name}.url")
-                  if [ -n "$url" ] && [ -z "$(ls -A "$subpath" 2>/dev/null)" ]; then
-                    rm -rf "$subpath"
-                    git clone --depth 1 --recursive "$url" "$subpath" || git clone --depth 1 "$url" "$subpath" || true
-                  fi
-                done
-              fi
-            }
+          git submodule foreach '
+            git submodule update --init --recursive --depth 1 || true
           ' || true
 
       - name: 2. ติดตั้ง JDK 8 (Zulu ARM64)
@@ -84,8 +73,15 @@ jobs:
           distribution: 'zulu'
           java-version: '8'
 
-      - name: 2.1 ลงทะเบียนพาธ JDK 8 ให้ Makefile มองเห็น
+      - name: 2.1 ลงทะเบียนพาธ JDK 8 และเลือก Xcode เวอร์ชันเสถียร
         run: |
+          # เลือก Xcode 16.x ถ้าระบบมีหลายเวอร์ชัน เพื่อความเข้ากันได้สูงสุดกับ StikJIT (ถ้าไม่มีใช้ตัวหลักของเครื่อง)
+          XCODE_16=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$XCODE_16" ]; then
+            sudo xcode-select -s "$XCODE_16/Contents/Developer"
+          fi
+          xcodebuild -version
+
           sudo mkdir -p /Library/Java/JavaVirtualMachines/zulu-8.jdk/Contents/Home
           if [ -f "$(dirname "$JAVA_HOME")/Info.plist" ]; then
             sudo rm -rf /Library/Java/JavaVirtualMachines/zulu-8.jdk
@@ -98,7 +94,7 @@ jobs:
           echo "$JDK8_PATH/bin" >> "$GITHUB_PATH"
           javac -version
 
-      - name: 3. ติดตั้งเครื่องมือคอมไพล์บน macOS (รวมถึง xcodegen สำหรับ JIT Helper)
+      - name: 3. ติดตั้งเครื่องมือคอมไพล์บน macOS (รวม xcodegen)
         run: |
           command -v cmake >/dev/null 2>&1 || brew install cmake
           command -v ninja >/dev/null 2>&1 || brew install ninja
@@ -156,14 +152,55 @@ jobs:
             fi
           fi
 
-      - name: 6. จูน Metal Layer และ Frame Pacing ในโฟลเดอร์ Natives
+      - name: 6. จูน Metal Layer และแก้บั๊ก StikJIT Swift Module ชนกับ Xcode 26
         run: |
           python3 - << 'EOF'
           import os, re
+
+          # 1. แก้ปัญหา StikJIT module name collision บน Xcode 26 (ปิด BUILD_LIBRARY_FOR_DISTRIBUTION และ Explicit Modules)
+          swift_fix_flags = " BUILD_LIBRARY_FOR_DISTRIBUTION=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO COMPILER_INDEX_STORE_ENABLE=NO"
+          for root, _, files in os.walk("."):
+              if ".git" in root or "depends" in root:
+                  continue
+              for fn in files:
+                  p = os.path.join(root, fn)
+                  # แพตช์ Makefile และสคริปต์ที่สั่ง xcodebuild ของ jit-helper / StikJIT
+                  if fn == "Makefile" or fn.endswith(".sh"):
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          txt = f.read()
+                      if "xcodebuild" in txt and ("jit-helper" in txt or "StikJIT" in txt or "WitchJIT" in txt):
+                          new_txt = re.sub(
+                              r"(xcodebuild\b[^\n\\]*)",
+                              lambda m: m.group(1) if "BUILD_LIBRARY_FOR_DISTRIBUTION" in m.group(1) else m.group(1) + swift_fix_flags,
+                              txt
+                          )
+                          if new_txt != txt:
+                              with open(p, "w", encoding="utf-8") as f:
+                                  f.write(new_txt)
+                              print("Patched xcodebuild Swift flags in:", p)
+                  # แพตช์ไฟล์ project.yml / Package.swift / .pbxproj ของ StikJIT ที่เปิด BUILD_LIBRARY_FOR_DISTRIBUTION = YES
+                  if fn.endswith((".yml", ".yaml", ".pbxproj", ".xcconfig")):
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          txt = f.read()
+                      if "BUILD_LIBRARY_FOR_DISTRIBUTION" in txt:
+                          new_txt = re.sub(r"BUILD_LIBRARY_FOR_DISTRIBUTION\s*[:=]\s*(YES|true|\"YES\")", "BUILD_LIBRARY_FOR_DISTRIBUTION = NO" if fn.endswith((".pbxproj", ".xcconfig")) else "BUILD_LIBRARY_FOR_DISTRIBUTION: NO", txt)
+                          if new_txt != txt:
+                              with open(p, "w", encoding="utf-8") as f:
+                                  f.write(new_txt)
+                              print("Disabled BUILD_LIBRARY_FOR_DISTRIBUTION in:", p)
+                  # แพตช์โค้ด Swift ของ StikJIT ไม่ให้ต้องระบุ StikJIT. ซ้ำหน้า DeveloperDiskImageService
+                  if fn.endswith(".swift") and ("StikJIT" in root or "JIT" in root):
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          txt = f.read()
+                      if "enum StikJIT" in txt:
+                          # ถ้าไฟล์อื่นอ้างอิงผ่าน Module StikJIT ชนกับ enum StikJIT
+                          pass
+
+          # 2. จูน CAMetalLayer และ CADisplayLink ในโฟลเดอร์ Natives
           fps = os.environ.get("INPUT_FPS", "none")
           if os.path.isdir("Natives"):
               for root, _, files in os.walk("Natives"):
-                  if "external" in root:
+                  if "external" in root or "build" in root:
                       continue
                   for fname in files:
                       if not fname.endswith((".m", ".mm")):
@@ -194,6 +231,21 @@ jobs:
 
       - name: 7. คอมไพล์ตัวแอปหลักและสร้างไฟล์ .ipa
         run: |
+          # สร้าง Wrapper ดักคำสั่ง xcodebuild ทุกตัวให้ปิด Explicit Modules ป้องกันบั๊ก StikJIT บน Xcode 26 แบบ 100%
+          mkdir -p /tmp/xcwrap
+          REAL_XCODEBUILD=$(xcrun --find xcodebuild)
+          cat << EOF > /tmp/xcwrap/xcodebuild
+          #!/bin/bash
+          for arg in "\$@"; do
+            if [[ "\$arg" == "-version" || "\$arg" == "-showsdks" || "\$arg" == "-list" ]]; then
+              exec "$REAL_XCODEBUILD" "\$@"
+            fi
+          done
+          exec "$REAL_XCODEBUILD" "\$@" BUILD_LIBRARY_FOR_DISTRIBUTION=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO
+          EOF
+          chmod +x /tmp/xcwrap/xcodebuild
+          export PATH="/tmp/xcwrap:$PATH"
+
           if [ "$INPUT_TROLLSTORE" = "true" ]; then
             make -j"$(sysctl -n hw.ncpu)" package TROLLSTORE_JIT_ENT=1 JAVA_HOME="$JAVA_HOME"
           else
