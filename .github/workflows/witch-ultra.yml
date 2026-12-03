@@ -45,21 +45,20 @@ permissions:
 
 jobs:
   build-ultra-ipa:
-    runs-on: macos-latest
+    runs-on: xcode-27
     env:
       INPUT_CPU: ${{ inputs.cpu_target }}
       INPUT_FPS: ${{ inputs.fps_lock }}
       INPUT_TGLMT: ${{ inputs.rebuild_tglmt }}
       INPUT_TROLLSTORE: ${{ inputs.trollstore }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
-
     steps:
       - name: 1. ดึงซอร์สโค้ดหลัก Witch Launcher
         uses: actions/checkout@v4
         with:
           submodules: false
 
-      - name: 1.1 ซิงก์ Submodules ครบทุกชั้นอัตโนมัติ
+      - name: 1.1 ซิงก์ Submodules อัตโนมัติ
         run: |
           git submodule sync --recursive
           git submodule update --init --depth 1 -j 4 || git submodule update --init || true
@@ -68,19 +67,15 @@ jobs:
           ' || true
 
       - name: 2. ติดตั้ง JDK 8 (Zulu ARM64)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'zulu'
           java-version: '8'
 
-      - name: 2.1 ลงทะเบียนพาธ JDK 8 และตรวจสอบ Xcode
+      - name: 2.1 ลงทะเบียนพาธ JDK 8 และเช็กเวอร์ชัน Xcode 27
         run: |
-          XCODE_16=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$XCODE_16" ]; then
-            sudo xcode-select -s "$XCODE_16/Contents/Developer"
-          fi
           xcodebuild -version
-
+          swift --version
           sudo mkdir -p /Library/Java/JavaVirtualMachines/zulu-8.jdk/Contents/Home
           if [ -f "$(dirname "$JAVA_HOME")/Info.plist" ]; then
             sudo rm -rf /Library/Java/JavaVirtualMachines/zulu-8.jdk
@@ -93,7 +88,7 @@ jobs:
           echo "$JDK8_PATH/bin" >> "$GITHUB_PATH"
           javac -version
 
-      - name: 3. ติดตั้งเครื่องมือคอมไพล์บน macOS (รวม xcodegen)
+      - name: 3. ติดตั้งเครื่องมือคอมไพล์บน macOS
         run: |
           command -v cmake >/dev/null 2>&1 || brew install cmake
           command -v ninja >/dev/null 2>&1 || brew install ninja
@@ -121,7 +116,7 @@ jobs:
             -DCMAKE_SYSTEM_NAME=iOS \
             -DCMAKE_OSX_SYSROOT="$IOS_SDK" \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
             -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
             -DCMAKE_BUILD_TYPE=Release \
             -DTGLMT_APPLE_METAL=ON \
@@ -151,29 +146,10 @@ jobs:
             fi
           fi
 
-      - name: 6. จูน Metal Layer และแก้ตั้งค่า StikJIT Swift Interface อย่างปลอดภัย
+      - name: 6. จูน Metal Layer และ Frame Pacing ในโฟลเดอร์ Natives
         run: |
           python3 - << 'EOF'
           import os, re
-
-          # 1. ปิด BUILD_LIBRARY_FOR_DISTRIBUTION เฉพาะในไฟล์คอนฟิกโปรเจกต์ (.yml / .pbxproj / .xcconfig) โดยไม่แตะ Makefile
-          for root, _, files in os.walk("."):
-              if ".git" in root or "depends" in root:
-                  continue
-              for fn in files:
-                  if fn.endswith((".yml", ".yaml", ".pbxproj", ".xcconfig")) and "witch-ultra" not in fn:
-                      p = os.path.join(root, fn)
-                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                          txt = f.read()
-                      if "BUILD_LIBRARY_FOR_DISTRIBUTION" in txt:
-                          rep = "BUILD_LIBRARY_FOR_DISTRIBUTION = NO" if fn.endswith((".pbxproj", ".xcconfig")) else "BUILD_LIBRARY_FOR_DISTRIBUTION: NO"
-                          new_txt = re.sub(r"BUILD_LIBRARY_FOR_DISTRIBUTION\s*[:=]\s*(YES|true|\"YES\")", rep, txt)
-                          if new_txt != txt:
-                              with open(p, "w", encoding="utf-8") as f:
-                                  f.write(new_txt)
-                              print("Disabled BUILD_LIBRARY_FOR_DISTRIBUTION in:", p)
-
-          # 2. จูน CAMetalLayer และ CADisplayLink ในโฟลเดอร์ Natives
           fps = os.environ.get("INPUT_FPS", "none")
           if os.path.isdir("Natives"):
               for root, _, files in os.walk("Natives"):
@@ -208,30 +184,22 @@ jobs:
 
       - name: 7. คอมไพล์ตัวแอปหลักและสร้างไฟล์ .ipa
         run: |
-          # สร้าง Wrapper ส่งแฟล็กแก้บั๊ก Swift Explicit Modules บน Xcode 26 เฉพาะตอนสั่ง Build เท่านั้น
-          mkdir -p /tmp/xcwrap
-          REAL_XCODEBUILD=$(xcrun --find xcodebuild)
-          cat << 'EOF' > /tmp/xcwrap/xcodebuild
-          #!/bin/bash
-          REAL_XC="__REAL_XC__"
-          for arg in "$@"; do
-            case "$arg" in
-              -version|-showsdks|-list|-downloadComponent|-find*|-help)
-                exec "$REAL_XC" "$@"
-                ;;
-            esac
-          done
-          exec "$REAL_XC" "$@" BUILD_LIBRARY_FOR_DISTRIBUTION=NO SWIFT_ENABLE_EXPLICIT_MODULES=NO COMPILER_INDEX_STORE_ENABLE=NO
-          EOF
-          sed -i '' "s|__REAL_XC__|$REAL_XCODEBUILD|g" /tmp/xcwrap/xcodebuild
-          chmod +x /tmp/xcwrap/xcodebuild
-          export PATH="/tmp/xcwrap:$PATH"
-
+          set +e
           if [ "$INPUT_TROLLSTORE" = "true" ]; then
-            make -j"$(sysctl -n hw.ncpu)" package TROLLSTORE_JIT_ENT=1 JAVA_HOME="$JAVA_HOME"
+            make -j"$(sysctl -n hw.ncpu)" package TROLLSTORE_JIT_ENT=1 JAVA_HOME="$JAVA_HOME" 2>&1 | tee /tmp/build.log
+            MAKE_STATUS=${PIPESTATUS[0]}
           else
-            make -j"$(sysctl -n hw.ncpu)" package JAVA_HOME="$JAVA_HOME"
+            make -j"$(sysctl -n hw.ncpu)" package JAVA_HOME="$JAVA_HOME" 2>&1 | tee /tmp/build.log
+            MAKE_STATUS=${PIPESTATUS[0]}
           fi
+          set -e
+
+          if [ "$MAKE_STATUS" -ne 0 ]; then
+            grep -n -E -C 2 "(error:|Error |make: \*\*\*)" /tmp/build.log | tail -n 100 > /tmp/error-summary.txt || tail -n 100 /tmp/build.log > /tmp/error-summary.txt
+            cat /tmp/error-summary.txt
+            exit "$MAKE_STATUS"
+          fi
+
           mkdir -p artifacts
           find . -maxdepth 3 -name "*.ipa" ! -path "./artifacts/*" -exec cp -f {} artifacts/ \; || true
           ls -lh artifacts/
@@ -255,3 +223,12 @@ jobs:
             - **Rebuilt TGLMT (-O3 + ThinLTO):** `${{ inputs.rebuild_tglmt }}`
             - **TrollStore Entitlements:** `${{ inputs.trollstore }}`
           files: artifacts/*.ipa
+
+      - name: 10. ส่งบันทึกข้อผิดพลาดขึ้นหน้า Releases กรณีบิลด์ไม่ผ่าน
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: debug-log-${{ github.run_number }}
+          name: "Build Error Log #${{ github.run_number }}"
+          prerelease: true
+          body_path: /tmp/error-summary.txt
