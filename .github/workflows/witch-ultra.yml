@@ -93,45 +93,51 @@ jobs:
       - name: 4. ดาวน์โหลดชุด JRE พื้นฐานของโปรเจกต์
         run: make jre-download JAVA_HOME="$JAVA_HOME"
 
-      - name: 5. จูน MobileGlues + Frame Gen Engine + CAMetalLayer สำหรับชิป A16
+      - name: 5. จูน MobileGlues + Frame Gen Engine + CAMetalLayer อย่างปลอดภัย
         run: |
-          OPT_FLAGS="-O3 -DNDEBUG -fno-math-errno -funroll-loops -flto=thin"
+          CPU_FLAG=""
           if [ "$INPUT_CPU" != "generic-arm64" ] && xcrun --sdk iphoneos clang -arch arm64 -mcpu="$INPUT_CPU" -x c -c /dev/null -o /dev/null 2>/dev/null; then
-            OPT_FLAGS="$OPT_FLAGS -mcpu=$INPUT_CPU"
+            CPU_FLAG="-mcpu=$INPUT_CPU"
           fi
-          echo "ULTRA_OPT_FLAGS=$OPT_FLAGS" >> "$GITHUB_ENV"
-          echo "Using Ultra C/C++ Optimization Flags: $OPT_FLAGS"
+          echo "Using CPU Target Flag: $CPU_FLAG"
 
-          # 1. สร้าง CMake Wrapper ส่งแฟล็ก -O3 + Loop Unroll + ThinLTO + A16 ให้ MobileGlues, SPIRV-Cross และ Natives อัตโนมัติ (โดยไม่แก้ไฟล์ CMakeLists.txt)
+          # 1. สร้างไฟล์ CMAKE_PROJECT_INCLUDE เพื่อต่อท้าย -O3 + LoopUnroll + A16 โดยไม่ทับค่า Toolchain เดิม
+          cat << EOF > /tmp/ultra_opt.cmake
+          if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+            set(CMAKE_BUILD_TYPE Release CACHE STRING "Optimized Release" FORCE)
+          endif()
+          add_compile_options(
+            \$<\$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-O3>
+            \$<\$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-DNDEBUG>
+            \$<\$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-fno-math-errno>
+            \$<\$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-funroll-loops>
+          )
+          if(CMAKE_OSX_SYSROOT MATCHES "iPhoneOS" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+            if(NOT "$CPU_FLAG" STREQUAL "")
+              add_compile_options(\$<\$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:$CPU_FLAG>)
+            endif()
+          endif()
+          EOF
+
           mkdir -p /tmp/xcwrap
           REAL_CMAKE=$(command -v cmake)
-          cat << 'EOF' > /tmp/xcwrap/cmake
+          cat << EOF > /tmp/xcwrap/cmake
           #!/bin/bash
-          REAL_CM="__REAL_CM__"
-          UFLAGS="__UFLAGS__"
-          # ถ้าเป็นการสั่ง --build / --install / --version ให้รันตรงๆ ทันที
-          for arg in "$@"; do
-            case "$arg" in
-              --build|--install|--version|--help|-E|-P)
-                exec "$REAL_CM" "$@"
+          if [ \$# -eq 0 ]; then
+            exec "$REAL_CMAKE"
+          fi
+          for arg in "\$@"; do
+            case "\$arg" in
+              --build|--install|--version|--help|-E|-P|--find-package)
+                exec "$REAL_CMAKE" "\$@"
                 ;;
             esac
           done
-          # ตอน Configure (เช่นสร้าง MobileGlues / SPIRV-Cross / Natives) บังคับโหมด Release + อัดแฟล็ก A16 เต็มสูบ
-          exec "$REAL_CM" \
-            -DCMAKE_BUILD_TYPE=Release \
-            "-DCMAKE_C_FLAGS_RELEASE=$UFLAGS" \
-            "-DCMAKE_CXX_FLAGS_RELEASE=$UFLAGS" \
-            "-DCMAKE_OBJCXX_FLAGS_RELEASE=$UFLAGS" \
-            "-DCMAKE_C_FLAGS=$UFLAGS" \
-            "-DCMAKE_CXX_FLAGS=$UFLAGS" \
-            "$@"
+          exec "$REAL_CMAKE" "-DCMAKE_PROJECT_INCLUDE=/tmp/ultra_opt.cmake" "\$@"
           EOF
-          sed -i '' "s|__REAL_CM__|$REAL_CMAKE|g" /tmp/xcwrap/cmake
-          sed -i '' "s|__UFLAGS__|$OPT_FLAGS|g" /tmp/xcwrap/cmake
           chmod +x /tmp/xcwrap/cmake
 
-          # 2. เปิด -O3 + ThinLTO ใน Xcode Project ของ Natives, ปลดล็อก 120Hz และลดความหน่วง CAMetalLayer
+          # 2. เปิด -O3 ใน Xcode Project ของ Natives, ปลดล็อก 120Hz และลดความหน่วง CAMetalLayer
           python3 - << 'EOF'
           import os, re
 
@@ -145,14 +151,11 @@ jobs:
                       if fn == "project.pbxproj":
                           with open(p, "r", encoding="utf-8", errors="ignore") as f:
                               pbx = f.read()
-                          new_pbx = pbx.replace(
-                              "GCC_OPTIMIZATION_LEVEL = s;",
-                              "GCC_OPTIMIZATION_LEVEL = 3;\n\t\t\t\tLLVM_LTO = YES_THIN;"
-                          )
+                          new_pbx = pbx.replace("GCC_OPTIMIZATION_LEVEL = s;", "GCC_OPTIMIZATION_LEVEL = 3;")
                           if new_pbx != pbx:
                               with open(p, "w", encoding="utf-8") as f:
                                   f.write(new_pbx)
-                              print("Enabled Xcode -O3 + ThinLTO in:", p)
+                              print("Enabled Xcode -O3 in:", p)
 
                       elif fn.endswith("Info.plist"):
                           with open(p, "r", encoding="utf-8", errors="ignore") as f:
@@ -167,7 +170,7 @@ jobs:
                               if new_plist != plist:
                                   with open(p, "w", encoding="utf-8") as f:
                                       f.write(new_plist)
-                                  print("Unlocked 120Hz ProMotion Frame Pacing in:", p)
+                                  print("Unlocked 120Hz Frame Pacing in:", p)
 
                       elif fn.endswith((".m", ".mm")):
                           with open(p, "r", encoding="utf-8", errors="ignore") as f:
@@ -185,16 +188,18 @@ jobs:
                                   range_expr = "CAFrameRateRangeMake(60, 120, 120)"
                               else:
                                   range_expr = f"CAFrameRateRangeMake({pacing}, {pacing}, {pacing})"
-                              code = re.sub(
+                              code, n = re.subn(
                                   r"(\b([A-Za-z0-9_.\->]+)\s*=\s*\[CADisplayLink\s+displayLinkWithTarget:[^;]+;)",
                                   rf"\1\n    if (@available(iOS 15.0, *)) {{ \2.preferredFrameRateRange = {range_expr}; }}",
                                   code,
                                   count=1
                               )
+                              if n > 0 and "QuartzCore.h" not in code:
+                                  code = "#import <QuartzCore/QuartzCore.h>\n" + code
                           if code != orig:
-                              with open(fpath := p, "w", encoding="utf-8") as f:
+                              with open(p, "w", encoding="utf-8") as f:
                                   f.write(code)
-                              print("Tuned Metal/FrameGen Pacing in:", fpath)
+                              print("Tuned Metal/FrameGen Pacing in:", p)
           EOF
 
       - name: 6. เตรียมตัวซ่อมไฟล์ StikJIT.swiftinterface อัตโนมัติ
@@ -283,7 +288,7 @@ jobs:
           body: |
             - **CPU Target:** `${{ inputs.cpu_target }}`
             - **Frame Pacing Mode:** `${{ inputs.frame_pacing }}`
-            - **MobileGlues + SPIRV-Cross + FrameGen Engine:** `Release -O3 + LoopUnroll + ThinLTO`
+            - **MobileGlues + SPIRV-Cross + FrameGen Engine:** `Release -O3 + LoopUnroll`
             - **TrollStore Entitlements:** `${{ inputs.trollstore }}`
           files: artifacts/*.ipa
 
