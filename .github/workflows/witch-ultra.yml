@@ -1,0 +1,216 @@
+name: Witch Ultra Performance Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      cpu_target:
+        description: 'เลือกรุ่นชิปเพื่อจูนคำสั่ง CPU (ไม่แน่ใจเลือก generic-arm64)'
+        required: true
+        default: 'generic-arm64'
+        type: choice
+        options:
+          - 'generic-arm64'
+          - 'apple-a14'
+          - 'apple-a15'
+          - 'apple-a16'
+          - 'apple-a17'
+      fps_lock:
+        description: 'ล็อกเฟรมเรตระดับระบบกันเครื่องร้อน (จอ 120Hz แนะนำ 60 หรือ 80)'
+        required: true
+        default: 'none'
+        type: choice
+        options:
+          - 'none'
+          - '60'
+          - '80'
+          - '120'
+      rebuild_tglmt:
+        description: 'ดึง TGLMT ล่าสุดมาคอมไพล์ใหม่แบบอัด -O3 + ThinLTO'
+        required: false
+        default: true
+        type: boolean
+      lite_mode:
+        description: 'โหมด Lite (ตัดไฟล์ภาษาที่ไม่ได้ใช้ + Strip ไฟล์ .dylib ให้กินแรมน้อยลง)'
+        required: false
+        default: true
+        type: boolean
+      trollstore:
+        description: 'สร้างไฟล์สำหรับ TrollStore (ห้ามติ๊กถ้าลงผ่าน SideStore / AltStore / ESign)'
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: 'ส่งไฟล์ .ipa ขึ้นหน้า Releases ของคลังนี้เพื่อให้โหลดตรงเข้าไอโฟนได้เลย'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-ultra-ipa:
+    runs-on: macos-15
+    env:
+      INPUT_CPU: ${{ inputs.cpu_target }}
+      INPUT_FPS: ${{ inputs.fps_lock }}
+      INPUT_TGLMT: ${{ inputs.rebuild_tglmt }}
+      INPUT_LITE: ${{ inputs.lite_mode }}
+      INPUT_TROLLSTORE: ${{ inputs.trollstore }}
+    steps:
+      - name: 1. ดึงซอร์สโค้ด Witch Launcher พร้อม Submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: 2. ตั้งค่า JDK 8 สำหรับระบบ Build
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '8'
+
+      - name: 3. ติดตั้งเครื่องมือคอมไพล์บน macOS
+        run: |
+          command -v cmake >/dev/null 2>&1 || brew install cmake
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+          command -v wget >/dev/null 2>&1 || brew install wget
+          command -v ldid >/dev/null 2>&1 || brew install ldid
+
+      - name: 4. ดาวน์โหลดชุด JRE พื้นฐานของโปรเจกต์
+        run: make jre-download
+
+      - name: 5. คอมไพล์เรนเดอร์ TGLMT ใหม่แบบอัด Optimization สูงสุด
+        if: env.INPUT_TGLMT == 'true'
+        run: |
+          git clone --depth 1 --recursive https://github.com/Witch-Launcher/TGLMT.git /tmp/tglmt-src
+          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+
+          OPT_FLAGS="-O3 -flto=thin -DNDEBUG -fno-math-errno"
+          if [ "$INPUT_CPU" != "generic-arm64" ]; then
+            OPT_FLAGS="$OPT_FLAGS -mcpu=$INPUT_CPU"
+          fi
+
+          cmake -S /tmp/tglmt-src -B /tmp/tglmt-build -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT="$IOS_SDK" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTGLMT_APPLE_METAL=ON \
+            -DBUILD_TESTING=OFF \
+            -DCMAKE_C_FLAGS_RELEASE="$OPT_FLAGS" \
+            -DCMAKE_CXX_FLAGS_RELEASE="$OPT_FLAGS" \
+            -DCMAKE_OBJCXX_FLAGS_RELEASE="$OPT_FLAGS"
+
+          cmake --build /tmp/tglmt-build --config Release -j"$(sysctl -n hw.ncpu)" --target tglmt_shared \
+            || cmake --build /tmp/tglmt-build --config Release -j"$(sysctl -n hw.ncpu)" --target tglmt \
+            || cmake --build /tmp/tglmt-build --config Release -j"$(sysctl -n hw.ncpu)"
+
+          NEW_DYLIB=$(find /tmp/tglmt-build -name "libtglmt.dylib" | head -n 1)
+          if [ -n "$NEW_DYLIB" ]; then
+            xcrun strip -x "$NEW_DYLIB"
+            FOUND_TARGETS=$(find "$GITHUB_WORKSPACE" -name "libtglmt.dylib")
+            if [ -n "$FOUND_TARGETS" ]; then
+              echo "$FOUND_TARGETS" | while read -r TARGET_DYLIB; do
+                ORIG_ID=$(otool -D "$TARGET_DYLIB" | sed -n '2p')
+                cp -f "$NEW_DYLIB" "$TARGET_DYLIB"
+                if [ -n "$ORIG_ID" ]; then
+                  install_name_tool -id "$ORIG_ID" "$TARGET_DYLIB"
+                else
+                  install_name_tool -id "@rpath/libtglmt.dylib" "$TARGET_DYLIB"
+                fi
+                ldid -S "$TARGET_DYLIB" || true
+                echo "Updated optimized libtglmt.dylib -> $TARGET_DYLIB"
+              done
+            fi
+          fi
+
+      - name: 6. แพตช์โค้ด Metal Layer, Frame Pacing และทำโหมด Lite อัตโนมัติ
+        run: |
+          python3 - << 'EOF'
+          import os, re, shutil
+
+          fps = os.environ.get("INPUT_FPS", "none")
+          lite = os.environ.get("INPUT_LITE", "false") == "true"
+
+          # 1. แพตช์ CAMetalLayer และ CADisplayLink ในโฟลเดอร์ Natives อย่างปลอดภัย
+          if os.path.isdir("Natives"):
+              for root, _, files in os.walk("Natives"):
+                  for fname in files:
+                      if not fname.endswith((".m", ".mm")):
+                          continue
+                      fpath = os.path.join(root, fname)
+                      with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                          code = f.read()
+                      orig = code
+
+                      if "CAMetalLayer" in code and "presentsWithTransaction" not in code:
+                          code = re.sub(
+                              r"(\b([A-Za-z0-9_.]+)\.pixelFormat\s*=\s*[^;]+;)",
+                              r"\1\n    \2.presentsWithTransaction = NO;",
+                              code,
+                              count=1
+                          )
+
+                      if fps != "none" and "CADisplayLink" in code and "preferredFrameRateRange" not in code:
+                          code = re.sub(
+                              r"(\b([A-Za-z0-9_.\->]+)\s*=\s*\[CADisplayLink\s+displayLinkWithTarget:[^;]+;)",
+                              rf"\1\n    if (@available(iOS 15.0, *)) {{ \2.preferredFrameRateRange = CAFrameRateRangeMake({fps}, {fps}, {fps}); }}",
+                              code,
+                              count=1
+                          )
+
+                      if code != orig:
+                          with open(fpath, "w", encoding="utf-8") as f:
+                              f.write(code)
+                          print(f"Patched Metal/DisplayLink in: {fpath}")
+
+          # 2. โหมด Lite: ตัดชุดภาษาที่ไม่ได้ใช้ออก เก็บเฉพาะภาษาหลักและภาษาไทย
+          if lite:
+              keep_langs = {"Base.lproj", "en.lproj", "th.lproj", "vi.lproj"}
+              for root, dirs, _ in os.walk("."):
+                  if ".git" in root:
+                      continue
+                  for d in list(dirs):
+                      if d.endswith(".lproj") and d not in keep_langs:
+                          full_p = os.path.join(root, d)
+                          shutil.rmtree(full_p, ignore_errors=True)
+                          dirs.remove(d)
+              print("Cleaned unused .lproj localization directories.")
+          EOF
+
+          if [ "$INPUT_LITE" = "true" ]; then
+            find . -path "./.git" -prune -o -name "*.dylib" -print | while read -r DYLIB; do
+              xcrun strip -x "$DYLIB" 2>/dev/null || true
+            done
+          fi
+
+      - name: 7. คอมไพล์ตัวแอปหลักและประกอบร่างเป็นไฟล์ .ipa
+        run: |
+          if [ "$INPUT_TROLLSTORE" = "true" ]; then
+            make -j"$(sysctl -n hw.ncpu)" package TROLLSTORE_JIT_ENT=1
+          else
+            make -j"$(sysctl -n hw.ncpu)" package
+          fi
+
+      - name: 8. อัปโหลดไฟล์ .ipa เก็บไว้ใน Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Witch-Ultra-${{ inputs.cpu_target }}-IPA
+          path: artifacts/*.ipa
+          if-no-files-found: error
+
+      - name: 9. สร้างหน้าดาวน์โหลดไฟล์ .ipa ตรงในแท็บ Releases
+        if: inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ultra-v${{ github.run_number }}
+          name: "Witch Ultra Build #${{ github.run_number }} (${{ inputs.cpu_target }})"
+          body: |
+            - **CPU Target:** `${{ inputs.cpu_target }}`
+            - **FPS Lock:** `${{ inputs.fps_lock }}`
+            - **Rebuilt TGLMT (-O3 + ThinLTO):** `${{ inputs.rebuild_tglmt }}`
+            - **Lite Mode:** `${{ inputs.lite_mode }}`
+            - **TrollStore Entitlements:** `${{ inputs.trollstore }}`
+          files: artifacts/*.ipa
