@@ -14,16 +14,6 @@ on:
           - 'apple-a15'
           - 'apple-a16'
           - 'apple-a17'
-      fps_lock:
-        description: 'ล็อกเฟรมเรตระดับระบบกันเครื่องร้อน (จอ 120Hz แนะนำ 60 หรือ 80)'
-        required: true
-        default: 'none'
-        type: choice
-        options:
-          - 'none'
-          - '60'
-          - '80'
-          - '120'
       rebuild_tglmt:
         description: 'ดึง TGLMT ล่าสุดมาคอมไพล์ใหม่แบบอัด -O3 + ThinLTO'
         required: false
@@ -48,7 +38,6 @@ jobs:
     runs-on: xcode-27
     env:
       INPUT_CPU: ${{ inputs.cpu_target }}
-      INPUT_FPS: ${{ inputs.fps_lock }}
       INPUT_TGLMT: ${{ inputs.rebuild_tglmt }}
       INPUT_TROLLSTORE: ${{ inputs.trollstore }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -72,7 +61,7 @@ jobs:
           distribution: 'zulu'
           java-version: '8'
 
-      - name: 2.1 ลงทะเบียนพาธ JDK 8 และเช็กเวอร์ชัน Xcode 27
+      - name: 2.1 ลงทะเบียนพาธ JDK 8 เข้าระบบ macOS
         run: |
           xcodebuild -version
           swift --version
@@ -146,41 +135,53 @@ jobs:
             fi
           fi
 
-      - name: 6. จูน Metal Layer และ Frame Pacing ในโฟลเดอร์ Natives
+      - name: 6. เตรียมตัวซ่อมไฟล์ StikJIT.swiftinterface อัตโนมัติ
         run: |
-          python3 - << 'EOF'
+          cat << 'EOF' > /tmp/fix_stikjit.py
           import os, re
-          fps = os.environ.get("INPUT_FPS", "none")
-          if os.path.isdir("Natives"):
-              for root, _, files in os.walk("Natives"):
-                  if "external" in root or "build" in root:
+
+          ws = os.environ.get("GITHUB_WORKSPACE", ".")
+          for root, _, files in os.walk(ws):
+              if ".git" in root or "StikJIT" not in root:
+                  continue
+              for fn in files:
+                  if not fn.endswith(".swiftinterface"):
                       continue
-                  for fname in files:
-                      if not fname.endswith((".m", ".mm")):
-                          continue
-                      fpath = os.path.join(root, fname)
-                      with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                          code = f.read()
-                      orig = code
-                      if "CAMetalLayer" in code and "presentsWithTransaction" not in code:
-                          code = re.sub(
-                              r"(\b([A-Za-z0-9_.]+)\.pixelFormat\s*=\s*[^;]+;)",
-                              r"\1\n    \2.presentsWithTransaction = NO;",
-                              code,
-                              count=1
-                          )
-                      if fps != "none" and "CADisplayLink" in code and "preferredFrameRateRange" not in code:
-                          code = re.sub(
-                              r"(\b([A-Za-z0-9_.\->]+)\s*=\s*\[CADisplayLink\s+displayLinkWithTarget:[^;]+;)",
-                              rf"\1\n    if (@available(iOS 15.0, *)) {{ \2.preferredFrameRateRange = CAFrameRateRangeMake({fps}, {fps}, {fps}); }}",
-                              code,
-                              count=1
-                          )
-                      if code != orig:
-                          with open(fpath, "w", encoding="utf-8") as f:
-                              f.write(code)
-                          print(f"Patched Metal/DisplayLink in: {fpath}")
+                  p = os.path.join(root, fn)
+                  try:
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          lines = f.readlines()
+                  except Exception:
+                      continue
+                  if any("PATCHED_STIKJIT_SHADOWING" in l for l in lines):
+                      continue
+                  new_lines = []
+                  changed = False
+                  for line in lines:
+                      if line.lstrip().startswith("//"):
+                          new_lines.append(line)
+                      else:
+                          nl = re.sub(r"(?<![.\w])StikJIT\.", "", line)
+                          if nl != line:
+                              changed = True
+                          new_lines.append(nl)
+                  if changed:
+                      new_lines.append("\n// PATCHED_STIKJIT_SHADOWING\n")
+                      with open(p, "w", encoding="utf-8") as f:
+                          f.writelines(new_lines)
+                      print("Fixed StikJIT swiftinterface:", p)
           EOF
+          python3 /tmp/fix_stikjit.py
+
+          mkdir -p /tmp/xcwrap
+          REAL_XC=$(xcrun --find xcodebuild)
+          cat << EOF > /tmp/xcwrap/xcodebuild
+          #!/bin/bash
+          python3 /tmp/fix_stikjit.py >/dev/null 2>&1 || true
+          exec "$REAL_XC" "\$@"
+          EOF
+          chmod +x /tmp/xcwrap/xcodebuild
+          echo "/tmp/xcwrap" >> "$GITHUB_PATH"
 
       - name: 7. คอมไพล์ตัวแอปหลักและสร้างไฟล์ .ipa
         run: |
@@ -195,7 +196,7 @@ jobs:
           set -e
 
           if [ "$MAKE_STATUS" -ne 0 ]; then
-            grep -n -E -C 2 "(error:|Error |make: \*\*\*)" /tmp/build.log | tail -n 100 > /tmp/error-summary.txt || tail -n 100 /tmp/build.log > /tmp/error-summary.txt
+            grep -n -E -C 3 "(error:|Error |make: \*\*\*)" /tmp/build.log | tail -n 120 > /tmp/error-summary.txt || tail -n 120 /tmp/build.log > /tmp/error-summary.txt
             cat /tmp/error-summary.txt
             exit "$MAKE_STATUS"
           fi
@@ -219,7 +220,6 @@ jobs:
           name: "Witch Ultra Build #${{ github.run_number }} (${{ inputs.cpu_target }})"
           body: |
             - **CPU Target:** `${{ inputs.cpu_target }}`
-            - **FPS Lock:** `${{ inputs.fps_lock }}`
             - **Rebuilt TGLMT (-O3 + ThinLTO):** `${{ inputs.rebuild_tglmt }}`
             - **TrollStore Entitlements:** `${{ inputs.trollstore }}`
           files: artifacts/*.ipa
