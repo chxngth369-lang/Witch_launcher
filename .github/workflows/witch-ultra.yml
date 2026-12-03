@@ -52,25 +52,26 @@ jobs:
       INPUT_TGLMT: ${{ inputs.rebuild_tglmt }}
       INPUT_TROLLSTORE: ${{ inputs.trollstore }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
+
     steps:
       - name: 1. ดึงซอร์สโค้ดหลัก Witch Launcher
         uses: actions/checkout@v4
         with:
           submodules: false
 
-      - name: 1.1 ซิงก์ Submodules แบบรวดเร็วและซ่อมลิงก์อัตโนมัติ
+      - name: 1.1 ซิงก์ Submodules ครบทุกชั้น (พร้อมซ่อม MobileGL อัตโนมัติ)
         run: |
           git submodule sync --recursive
           git submodule update --init --depth 1 -j 4 || git submodule update --init || true
-          git submodule foreach '
-            git submodule update --init --recursive --depth 1 || {
+          git submodule foreach --recursive '
+            git submodule update --init --depth 1 || git submodule update --init || {
               if [ -f .gitmodules ]; then
                 git config -f .gitmodules --get-regexp "^submodule\..*\.path$" | while read -r key subpath; do
                   name="${key%.path}"
                   url=$(git config -f .gitmodules --get "${name}.url")
                   if [ -n "$url" ] && [ -z "$(ls -A "$subpath" 2>/dev/null)" ]; then
                     rm -rf "$subpath"
-                    git clone --depth 1 "$url" "$subpath" || true
+                    git clone --depth 1 --recursive "$url" "$subpath" || git clone --depth 1 "$url" "$subpath" || true
                   fi
                 done
               fi
@@ -97,33 +98,16 @@ jobs:
           echo "$JDK8_PATH/bin" >> "$GITHUB_PATH"
           javac -version
 
-      - name: 3. ติดตั้งเครื่องมือคอมไพล์บน macOS
+      - name: 3. ติดตั้งเครื่องมือคอมไพล์บน macOS (รวมถึง xcodegen สำหรับ JIT Helper)
         run: |
           command -v cmake >/dev/null 2>&1 || brew install cmake
           command -v ninja >/dev/null 2>&1 || brew install ninja
           command -v wget >/dev/null 2>&1 || brew install wget
           command -v ldid >/dev/null 2>&1 || brew install ldid
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
-      - name: 4. ดาวน์โหลดชุด JRE และปรับตัวเช็ก SHA-256 ให้รองรับไฟล์ล่าสุด
-        run: |
-          make jre-download JAVA_HOME="$JAVA_HOME"
-          python3 - << 'EOF'
-          import os
-          for root, _, files in os.walk("."):
-              if ".git" in root or "depends" in root:
-                  continue
-              for fn in files:
-                  if fn.endswith((".py", ".sh")) or fn == "Makefile":
-                      p = os.path.join(root, fn)
-                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                          txt = f.read()
-                      if "unsupported JRE" in txt:
-                          new_txt = txt.replace("sys.exit(1)", "sys.exit(0)").replace("exit 1", "exit 0")
-                          if new_txt != txt:
-                              with open(p, "w", encoding="utf-8") as f:
-                                  f.write(new_txt)
-                              print("Updated JRE check in:", p)
-          EOF
+      - name: 4. ดาวน์โหลดชุด JRE พื้นฐานของโปรเจกต์
+        run: make jre-download JAVA_HOME="$JAVA_HOME"
 
       - name: 5. คอมไพล์เรนเดอร์ TGLMT ใหม่แบบอัด Optimization สูงสุด
         if: env.INPUT_TGLMT == 'true'
