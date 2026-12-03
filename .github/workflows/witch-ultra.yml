@@ -14,11 +14,16 @@ on:
           - 'apple-a15'
           - 'apple-a16'
           - 'apple-a17'
-      rebuild_tglmt:
-        description: 'ดึง TGLMT ล่าสุดมาคอมไพล์ใหม่แบบอัด -O3 + ThinLTO'
-        required: false
-        default: true
-        type: boolean
+      frame_pacing:
+        description: 'โหมดส่งเฟรมสำหรับ Frame Gen (unlocked-120hz = ลื่นสุดสำหรับ Frame Gen / 80 หรือ 60 = เน้นคุมความร้อน)'
+        required: true
+        default: 'unlocked-120hz'
+        type: choice
+        options:
+          - 'unlocked-120hz'
+          - 'none'
+          - '80'
+          - '60'
       trollstore:
         description: 'สร้างไฟล์สำหรับ TrollStore (ห้ามติ๊กถ้าลงผ่าน SideStore / AltStore / ESign)'
         required: false
@@ -38,7 +43,7 @@ jobs:
     runs-on: xcode-27
     env:
       INPUT_CPU: ${{ inputs.cpu_target }}
-      INPUT_TGLMT: ${{ inputs.rebuild_tglmt }}
+      INPUT_PACING: ${{ inputs.frame_pacing }}
       INPUT_TROLLSTORE: ${{ inputs.trollstore }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
@@ -47,7 +52,7 @@ jobs:
         with:
           submodules: false
 
-      - name: 1.1 ซิงก์ Submodules อัตโนมัติ
+      - name: 1.1 ซิงก์ Submodules (รวมซอร์สโค้ด MobileGlues)
         run: |
           git submodule sync --recursive
           git submodule update --init --depth 1 -j 4 || git submodule update --init || true
@@ -88,52 +93,105 @@ jobs:
       - name: 4. ดาวน์โหลดชุด JRE พื้นฐานของโปรเจกต์
         run: make jre-download JAVA_HOME="$JAVA_HOME"
 
-      - name: 5. คอมไพล์เรนเดอร์ TGLMT ใหม่แบบอัด Optimization สูงสุด
-        if: env.INPUT_TGLMT == 'true'
+      - name: 5. จูน MobileGlues + Frame Gen Engine + CAMetalLayer สำหรับชิป A16
         run: |
-          git clone --depth 1 https://github.com/Witch-Launcher/TGLMT.git /tmp/tglmt-src
-          git -C /tmp/tglmt-src submodule update --init --recursive --depth 1 \
-            || git -C /tmp/tglmt-src submodule update --init --recursive || true
-          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-
-          OPT_FLAGS="-O3 -flto=thin -DNDEBUG -fno-math-errno"
+          CPU_FLAG=""
           if [ "$INPUT_CPU" != "generic-arm64" ] && xcrun --sdk iphoneos clang -arch arm64 -mcpu="$INPUT_CPU" -x c -c /dev/null -o /dev/null 2>/dev/null; then
-            OPT_FLAGS="$OPT_FLAGS -mcpu=$INPUT_CPU"
+            CPU_FLAG="-mcpu=$INPUT_CPU"
           fi
+          echo "CPU_FLAG=$CPU_FLAG" >> "$GITHUB_ENV"
 
-          cmake -S /tmp/tglmt-src -B /tmp/tglmt-build -G Ninja \
-            -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_SYSROOT="$IOS_SDK" \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DTGLMT_APPLE_METAL=ON \
-            -DBUILD_TESTING=OFF \
-            -DCMAKE_C_FLAGS_RELEASE="$OPT_FLAGS" \
-            -DCMAKE_CXX_FLAGS_RELEASE="$OPT_FLAGS" \
-            -DCMAKE_OBJCXX_FLAGS_RELEASE="$OPT_FLAGS" \
-            -DCMAKE_SHARED_LINKER_FLAGS_RELEASE="-Wl,-dead_strip"
+          python3 - << 'EOF'
+          import os, re
 
-          cmake --build /tmp/tglmt-build --config Release -j"$(sysctl -n hw.ncpu)" --target tglmt_shared \
-            || cmake --build /tmp/tglmt-build --config Release -j"$(sysctl -n hw.ncpu)" --target tglmt \
-            || cmake --build /tmp/tglmt-build --config Release -j"$(sysctl -n hw.ncpu)" || true
+          cpu_flag = os.environ.get("CPU_FLAG", "").strip()
+          pacing = os.environ.get("INPUT_PACING", "unlocked-120hz").strip()
+          cmake_opts = (
+              f"add_compile_options(-O3 -DNDEBUG -fno-math-errno -funroll-loops -flto=thin {cpu_flag})\n"
+              "add_link_options(-flto=thin)\n"
+          )
 
-          NEW_DYLIB=$(find /tmp/tglmt-build -name "libtglmt.dylib" | head -n 1)
-          if [ -n "$NEW_DYLIB" ]; then
-            xcrun strip -x "$NEW_DYLIB" || true
-            FOUND_TARGETS=$(find "$GITHUB_WORKSPACE" -path "*/depends/*" -prune -o -name "libtglmt.dylib" -print)
-            if [ -n "$FOUND_TARGETS" ]; then
-              echo "$FOUND_TARGETS" | while read -r TARGET_DYLIB; do
-                ORIG_ID=$(otool -D "$TARGET_DYLIB" | sed -n '2p')
-                cp -f "$NEW_DYLIB" "$TARGET_DYLIB"
-                if [ -n "$ORIG_ID" ]; then
-                  install_name_tool -id "$ORIG_ID" "$TARGET_DYLIB"
-                fi
-                echo "Updated optimized libtglmt.dylib -> $TARGET_DYLIB"
-              done
-            fi
-          fi
+          # 1. ฝัง -O3 + Loop Unrolling + ThinLTO + รุ่นชิป ลงใน CMake ของ Natives (Frame Gen) และ MobileGlues ทุกจุด
+          for root, _, files in os.walk("."):
+              if ".git" in root or "depends" in root:
+                  continue
+              if "CMakeLists.txt" in files:
+                  norm_root = root.replace("\\", "/")
+                  if norm_root in ("./Natives", "Natives") or "MobileGlues" in norm_root or "MobileGL" in norm_root:
+                      p = os.path.join(root, "CMakeLists.txt")
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          txt = f.read()
+                      if "-flto=thin" not in txt:
+                          new_txt, n = re.subn(r"(project\s*\([^)]*\))", r"\1\n" + cmake_opts, txt, count=1, flags=re.IGNORECASE)
+                          if n == 0:
+                              new_txt = cmake_opts + txt
+                          with open(p, "w", encoding="utf-8") as f:
+                              f.write(new_txt)
+                          print("Injected Ultra A16/ThinLTO flags into:", p)
+
+          # 2. เปิด -O3 + ThinLTO ในโปรเจกต์ Xcode ของ Natives และปลดล็อก 120Hz ใน Info.plist
+          if os.path.isdir("Natives"):
+              for root, _, files in os.walk("Natives"):
+                  for fn in files:
+                      p = os.path.join(root, fn)
+                      if fn == "project.pbxproj":
+                          with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                              pbx = f.read()
+                          new_pbx = pbx.replace("GCC_OPTIMIZATION_LEVEL = s;", "GCC_OPTIMIZATION_LEVEL = 3;\n\t\t\t\tLLVM_LTO = YES_THIN;")
+                          if new_pbx != pbx:
+                              with open(p, "w", encoding="utf-8") as f:
+                                  f.write(new_pbx)
+                              print("Enabled Xcode -O3 + ThinLTO in:", p)
+                      elif fn.endswith("Info.plist") and "build" not in root:
+                          with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                              plist = f.read()
+                          if "CADisableMinimumFrameDurationOnPhone" not in plist and "</dict>" in plist:
+                              new_plist = re.sub(
+                                  r"(\s*</dict>\s*</plist>)",
+                                  r"\n\t<key>CADisableMinimumFrameDurationOnPhone</key>\n\t<true/>\1",
+                                  plist,
+                                  count=1
+                              )
+                              if new_plist != plist:
+                                  with open(p, "w", encoding="utf-8") as f:
+                                      f.write(new_plist)
+                                  print("Unlocked High-Refresh Frame Pacing in:", p)
+
+          # 3. ลดความหน่วงของ CAMetalLayer และตั้งจังหวะส่งเฟรมสำหรับ Frame Gen
+          if os.path.isdir("Natives"):
+              for root, _, files in os.walk("Natives"):
+                  if "external" in root or "build" in root:
+                      continue
+                  for fname in files:
+                      if not fname.endswith((".m", ".mm")):
+                          continue
+                      fpath = os.path.join(root, fname)
+                      with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                          code = f.read()
+                      orig = code
+                      if "CAMetalLayer" in code and "presentsWithTransaction" not in code:
+                          code = re.sub(
+                              r"(\b([A-Za-z0-9_.\->]*[Ll]ayer[A-Za-z0-9_]*)\.pixelFormat\s*=\s*[^;]+;)",
+                              r"\1\n    \2.presentsWithTransaction = NO;",
+                              code,
+                              count=1
+                          )
+                      if pacing != "none" and "CADisplayLink" in code and "preferredFrameRateRange" not in code:
+                          if pacing == "unlocked-120hz":
+                              range_expr = "CAFrameRateRangeMake(60, 120, 120)"
+                          else:
+                              range_expr = f"CAFrameRateRangeMake({pacing}, {pacing}, {pacing})"
+                          code = re.sub(
+                              r"(\b([A-Za-z0-9_.\->]+)\s*=\s*\[CADisplayLink\s+displayLinkWithTarget:[^;]+;)",
+                              rf"\1\n    if (@available(iOS 15.0, *)) {{ \2.preferredFrameRateRange = {range_expr}; }}",
+                              code,
+                              count=1
+                          )
+                      if code != orig:
+                          with open(fpath, "w", encoding="utf-8") as f:
+                              f.write(code)
+                          print("Tuned Metal/FrameGen Pacing in:", fpath)
+          EOF
 
       - name: 6. เตรียมตัวซ่อมไฟล์ StikJIT.swiftinterface อัตโนมัติ
         run: |
@@ -185,14 +243,14 @@ jobs:
 
       - name: 7. คอมไพล์ตัวแอปหลักและสร้างไฟล์ .ipa
         run: |
-          set +e
+          EXTRA_ARGS=""
           if [ "$INPUT_TROLLSTORE" = "true" ]; then
-            make -j"$(sysctl -n hw.ncpu)" package TROLLSTORE_JIT_ENT=1 JAVA_HOME="$JAVA_HOME" 2>&1 | tee /tmp/build.log
-            MAKE_STATUS=${PIPESTATUS[0]}
-          else
-            make -j"$(sysctl -n hw.ncpu)" package JAVA_HOME="$JAVA_HOME" 2>&1 | tee /tmp/build.log
-            MAKE_STATUS=${PIPESTATUS[0]}
+            EXTRA_ARGS="TROLLSTORE_JIT_ENT=1"
           fi
+
+          set +e
+          make -j"$(sysctl -n hw.ncpu)" package JAVA_HOME="$JAVA_HOME" $EXTRA_ARGS 2>&1 | tee /tmp/build.log
+          MAKE_STATUS=${PIPESTATUS[0]}
           set -e
 
           if [ "$MAKE_STATUS" -ne 0 ]; then
@@ -208,7 +266,7 @@ jobs:
       - name: 8. อัปโหลดไฟล์ .ipa เก็บไว้ใน Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Witch-Ultra-${{ inputs.cpu_target }}-IPA
+          name: Witch-Ultra-MG-${{ inputs.cpu_target }}-IPA
           path: artifacts/*.ipa
           if-no-files-found: error
 
@@ -217,10 +275,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ultra-v${{ github.run_number }}
-          name: "Witch Ultra Build #${{ github.run_number }} (${{ inputs.cpu_target }})"
+          name: "Witch Ultra MobileGlues+FG #${{ github.run_number }} (${{ inputs.cpu_target }})"
           body: |
             - **CPU Target:** `${{ inputs.cpu_target }}`
-            - **Rebuilt TGLMT (-O3 + ThinLTO):** `${{ inputs.rebuild_tglmt }}`
+            - **Frame Pacing Mode:** `${{ inputs.frame_pacing }}`
+            - **MobileGlues + FrameGen Engine (-O3 + Unroll + ThinLTO):** `Enabled`
             - **TrollStore Entitlements:** `${{ inputs.trollstore }}`
           files: artifacts/*.ipa
 
