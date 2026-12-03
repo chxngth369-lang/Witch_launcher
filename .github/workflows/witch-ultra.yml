@@ -6,7 +6,7 @@ on:
       cpu_target:
         description: 'เลือกรุ่นชิปเพื่อจูนคำสั่ง CPU (ไม่แน่ใจเลือก generic-arm64)'
         required: true
-        default: 'generic-arm64'
+        default: 'apple-a16'
         type: choice
         options:
           - 'generic-arm64'
@@ -40,7 +40,7 @@ on:
         default: false
         type: boolean
       publish_release:
-        description: 'ส่งไฟล์ .ipa ขึ้นหน้า Releases ของคลังนี้เพื่อให้โหลดตรงเข้าไอโฟนได้เลย'
+        description: 'ส่งไฟล์ .ipa ขึ้นหน้า Releases ของคลังนี้เพื่อให้โหลดตรงเข้าเครื่องได้เลย'
         required: false
         default: true
         type: boolean
@@ -57,29 +57,36 @@ jobs:
       INPUT_TGLMT: ${{ inputs.rebuild_tglmt }}
       INPUT_LITE: ${{ inputs.lite_mode }}
       INPUT_TROLLSTORE: ${{ inputs.trollstore }}
-
+      HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
-      - name: 1. ดึงซอร์สโค้ด Witch Launcher (พร้อมระบบซ่อม Submodule ที่ลิงก์ตายอัตโนมัติ)
+      - name: 1. ดึงซอร์สโค้ดหลัก Witch Launcher
         uses: actions/checkout@v4
         with:
           submodules: false
 
-      - name: 1.1 ซิงก์ Submodules แบบข้ามตัวที่ต้นทางลบไปแล้ว
+      - name: 1.1 ซิงก์ Submodules พร้อมซ่อมลิงก์ที่ต้นทางลบไปแล้วอัตโนมัติ
         run: |
           git submodule sync --recursive
-          # ดึง Submodule ชั้นแรกทั้งหมดก่อน
           git submodule update --init --depth 1 || git submodule update --init || true
-          # ดึง Submodule ชั้นในทีละตัว ถ้าตัวไหน ref ตาย (เช่น MobileGL/glslang) ให้ดึงโค้ดล่าสุดมาใส่แทนไม่ให้บิลด์พัง
-          git submodule foreach '
-            git submodule update --init --recursive --depth 1 || \
-            git submodule update --init --recursive || \
-            git submodule foreach "git fetch --depth 1 origin HEAD && git checkout FETCH_HEAD || true" || true
-          '
+          git submodule foreach --recursive '
+            git submodule update --init --depth 1 || git submodule update --init || {
+              if [ -f .gitmodules ]; then
+                git config -f .gitmodules --get-regexp "^submodule\..*\.path$" | while read -r key subpath; do
+                  name="${key%.path}"
+                  url=$(git config -f .gitmodules --get "${name}.url")
+                  if [ -n "$url" ] && [ -z "$(ls -A "$subpath" 2>/dev/null)" ]; then
+                    rm -rf "$subpath"
+                    git clone --depth 1 "$url" "$subpath" || true
+                  fi
+                done
+              fi
+            }
+          ' || true
 
-      - name: 2. ตั้งค่า JDK 8 สำหรับระบบ Build
+      - name: 2. ตั้งค่า JDK 8 (Zulu ARM64) สำหรับระบบ Build
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: 'zulu'
           java-version: '8'
 
       - name: 3. ติดตั้งเครื่องมือคอมไพล์บน macOS
@@ -96,11 +103,12 @@ jobs:
         if: env.INPUT_TGLMT == 'true'
         run: |
           git clone --depth 1 https://github.com/Witch-Launcher/TGLMT.git /tmp/tglmt-src
-          git -C /tmp/tglmt-src submodule update --init --recursive --depth 1 || git -C /tmp/tglmt-src submodule update --init --recursive || true
+          git -C /tmp/tglmt-src submodule update --init --recursive --depth 1 \
+            || git -C /tmp/tglmt-src submodule update --init --recursive || true
           IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 
           OPT_FLAGS="-O3 -flto=thin -DNDEBUG -fno-math-errno"
-          if [ "$INPUT_CPU" != "generic-arm64" ]; then
+          if [ "$INPUT_CPU" != "generic-arm64" ] && xcrun --sdk iphoneos clang -arch arm64 -mcpu="$INPUT_CPU" -x c -c /dev/null -o /dev/null 2>/dev/null; then
             OPT_FLAGS="$OPT_FLAGS -mcpu=$INPUT_CPU"
           fi
 
@@ -205,6 +213,9 @@ jobs:
           else
             make -j"$(sysctl -n hw.ncpu)" package
           fi
+          mkdir -p artifacts
+          find . -maxdepth 3 -name "*.ipa" ! -path "./artifacts/*" -exec cp -f {} artifacts/ \; || true
+          ls -lh artifacts/
 
       - name: 8. อัปโหลดไฟล์ .ipa เก็บไว้ใน Artifacts
         uses: actions/upload-artifact@v4
