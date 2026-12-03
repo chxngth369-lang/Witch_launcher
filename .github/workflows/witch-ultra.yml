@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   build-ultra-ipa:
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       INPUT_CPU: ${{ inputs.cpu_target }}
       INPUT_PACING: ${{ inputs.frame_pacing }}
