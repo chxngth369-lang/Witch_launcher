@@ -50,7 +50,7 @@ permissions:
 
 jobs:
   build-ultra-ipa:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     env:
       INPUT_APP_NAME: ${{ inputs.app_name }}
       INPUT_CPU: ${{ inputs.cpu_target }}
