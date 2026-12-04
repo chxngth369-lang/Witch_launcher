@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   build-ultra-ipa:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     env:
       INPUT_CPU: ${{ inputs.cpu_target }}
       INPUT_PACING: ${{ inputs.frame_pacing }}
@@ -52,7 +52,7 @@ jobs:
         with:
           submodules: false
 
-      - name: 1.1 ซิงก์ Submodules ครบทุกชั้น (รวม glslang และ xxHash)
+      - name: 1.1 ซิงก์ Submodules ครบทุกชั้น (รวม MobileGlues, glslang และ xxHash)
         run: |
           git submodule sync --recursive
           git submodule update --init --depth 1 -j 4 || git submodule update --init || true
@@ -105,10 +105,7 @@ jobs:
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
           brew list vulkan-headers >/dev/null 2>&1 || brew install vulkan-headers
 
-      - name: 4. ดาวน์โหลดชุด JRE พื้นฐานของโปรเจกต์
-        run: make jre-download JAVA_HOME="$JAVA_HOME"
-
-      - name: 5. จูน MobileGlues + SPIRV-Cross + Frame Gen Engine สำหรับชิป A16
+      - name: 4. จูนชิป A16 (-O3 + LoopUnroll + 120Hz) และแก้ SDK Compatibility ก่อนเริ่มคอมไพล์
         run: |
           CPU_FLAG=""
           if [ "$INPUT_CPU" != "generic-arm64" ] && xcrun --sdk iphoneos clang -arch arm64 -mcpu="$INPUT_CPU" -x c -c /dev/null -o /dev/null 2>/dev/null; then
@@ -157,6 +154,21 @@ jobs:
           cpu = os.environ.get("INPUT_CPU", "generic-arm64").strip()
           pacing = os.environ.get("INPUT_PACING", "unlocked-120hz").strip()
 
+          # 1. แก้ AVAudioSessionCategoryOptionAllowBluetoothHFP ให้รองรับ Xcode บน macos-15 (แมปเข้าค่าเดิม AVAudioSessionCategoryOptionAllowBluetooth)
+          aud_path = "Natives/audio_capture_bridge.m"
+          if os.path.isfile(aud_path):
+              with open(aud_path, "r", encoding="utf-8", errors="ignore") as f:
+                  acode = f.read()
+              if "AVAudioSessionCategoryOptionAllowBluetoothHFP" in acode:
+                  acode = acode.replace(
+                      "AVAudioSessionCategoryOptionAllowBluetoothHFP",
+                      "AVAudioSessionCategoryOptionAllowBluetooth"
+                  )
+                  with open(aud_path, "w", encoding="utf-8") as f:
+                      f.write(acode)
+                  print("Patched BluetoothHFP SDK constant in:", aud_path)
+
+          # 2. ปลดล็อก ARMv8.3+ Hardware Atomics สำหรับชิป A14-A17
           if cpu != "generic-arm64":
               for root, _, files in os.walk("."):
                   if ".git" in root or "depends" in root:
@@ -177,6 +189,7 @@ jobs:
                                       f.write(new_txt)
                                   print("Unlocked ARMv8.3+ hardware atomics in:", p)
 
+          # 3. จูน Xcode -O3, ปลดล็อก 120Hz และลดความหน่วง CAMetalLayer
           if os.path.isdir("Natives"):
               for root, _, files in os.walk("Natives"):
                   if "external" in root or "build" in root:
@@ -237,7 +250,7 @@ jobs:
                               print("Tuned Metal/FrameGen Pacing in:", p)
           EOF
 
-      - name: 5.5 แพตช์ซ่อมบั๊กกดช่อง Hotbar 1-9 ในซอร์สโค้ดต้นฉบับ (FSR-Aware)
+      - name: 5. แพตช์ซ่อมบั๊กกดช่อง Hotbar 1-9 ในซอร์สโค้ดต้นฉบับ (FSR-Aware)
         run: |
           cat << 'EOF' > /tmp/patch_hotbar.py
           import os, re
@@ -247,7 +260,6 @@ jobs:
 
           patched_bridge = False
 
-          # 1. ผ่าตัดฟังก์ชัน callback_SurfaceViewController_touchHotbar ใน input_bridge_v3.m
           for root, _, files in os.walk("Natives"):
               if "external" in root or "build" in root:
                   continue
@@ -286,12 +298,10 @@ jobs:
                       count=1
                   )
 
-                  # ดึงชื่อตัวแปรพารามิเตอร์ตัวที่ 1 และ 2 (เช่น x, y หรือ CGPoint)
                   parts = [s.strip() for s in params_raw.split(",") if s.strip()]
-                  is_two_nums = (len(parts) == 2)
-                  if is_two_nums:
+                  if len(parts) == 2:
                       px = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", parts[0])[-1]
-                      py = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", parts)[-1]
+                      py = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", parts[1])[-1]
                       xy_extract = f"double _rx = (double)({px}); double _ry = (double)({py});"
                   else:
                       pt_name = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", parts[0])[-1]
@@ -441,7 +451,7 @@ jobs:
               int slot = (int)(((u - uLeft) / (uRight - uLeft)) * 9.0);
               if (slot < 0) slot = 0;
               if (slot > 8) slot = 8;
-              return 49 + slot; // GLFW_KEY_1 (49) .. GLFW_KEY_9 (57)
+              return 49 + slot;
           }}
           """
                   code = code[:fn_start] + new_block + code[fn_end:]
@@ -450,7 +460,6 @@ jobs:
                   patched_bridge = True
                   print("Patched FSR-aware callback_SurfaceViewController_touchHotbar in:", p)
 
-          # 2. ดักเก็บสัดส่วนนิ้วแท้ (0.0-1.0) จาก UITouch ใน SurfaceViewController.m
           if patched_bridge:
               for root, _, files in os.walk("Natives"):
                   if "external" in root or "build" in root:
@@ -533,8 +542,10 @@ jobs:
           chmod +x /tmp/xcwrap/xcodebuild
           echo "/tmp/xcwrap" >> "$GITHUB_PATH"
 
-      - name: 7. คอมไพล์ตัวแอปหลักและสร้างไฟล์ .ipa
+      - name: 7. ดาวน์โหลดชุด JRE และคอมไพล์สร้างไฟล์ .ipa จนจบ
         run: |
+          make jre-download JAVA_HOME="$JAVA_HOME"
+
           EXTRA_ARGS=""
           if [ "$INPUT_TROLLSTORE" = "true" ]; then
             EXTRA_ARGS="TROLLSTORE_JIT_ENT=1"
