@@ -504,13 +504,592 @@ jobs:
           EOF
           python3 /tmp/patch_hotbar.py
 
-      - name: 5.5 แปลงโฉมหน้า UI จริงของ Witch เป็น Crimson Bento Red Edition + แอนิเมชันซิงก์เกม 100%
+      - name: 5.5 ฝังหน้า UI ต้นฉบับ index.html 100% + เชื่อมปุ่มจริงทุกระบบ (Direct Action & Modrinth Viewport Sync)
         run: |
+          cat << 'HTML_EOF' > /tmp/witch_red_bento_v3.html
+          <!doctype html>
+          <html lang="th">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+            <title>Witch ตัวเรียกใช้งาน — Red Edition</title>
+            <style>
+              :root {
+                --bg-base: #090506;
+                --bg-shell: #120a0c;
+                --surface-1: #180f12;
+                --surface-2: #221418;
+                --surface-3: #2d1a20;
+                --surface-hover: rgba(239, 35, 60, 0.11);
+                --surface-active: rgba(239, 35, 60, 0.18);
+                --border-subtle: rgba(255, 255, 255, 0.08);
+                --border-crimson: rgba(239, 35, 60, 0.3);
+                --border-crimson-strong: rgba(251, 75, 100, 0.58);
+                --ink-primary: #faf5f6;
+                --ink-secondary: #d0c2c5;
+                --ink-muted: #937f84;
+                --red-400: #fb4b64;
+                --red-500: #ef233c;
+                --red-600: #d90429;
+                --red-700: #9e051e;
+                --red-glow: rgba(239, 35, 60, 0.34);
+                --red-soft: rgba(239, 35, 60, 0.14);
+                --radius-sm: 10px;
+                --radius-md: 14px;
+                --radius-lg: 20px;
+                --radius-xl: 24px;
+                --radius-pill: 999px;
+                --space-1: 4px; --space-2: 8px; --space-3: 12px;
+                --space-4: 16px; --space-5: 20px; --space-6: 24px;
+                --shadow-island: 0 14px 34px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+                --shadow-tile: 0 8px 20px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+                --shadow-play: 0 10px 28px rgba(217, 4, 41, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+                --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Thonburi", sans-serif;
+              }
+              * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+              [hidden] { display: none !important; }
+              html, body {
+                margin: 0; padding: 0; height: 100%; overflow: hidden;
+                font-family: var(--font);
+                color: var(--ink-primary);
+                line-height: 1.5;
+                -webkit-font-smoothing: antialiased;
+                background:
+                  radial-gradient(circle at 12% 6%, rgba(217, 4, 41, 0.18), transparent 40%),
+                  radial-gradient(circle at 88% 12%, rgba(239, 35, 60, 0.1), transparent 34%),
+                  radial-gradient(circle at 82% 92%, rgba(158, 5, 30, 0.16), transparent 42%),
+                  var(--bg-base);
+              }
+              /* เมื่อสลับไปแท็บ Mod/Modpack/Shader พื้นหลังตรงกลางจะใสเพื่อให้เห็นหน้าร้านโหลดจริงของแอปข้างในกรอบ Bento! */
+              body.is-store-mode {
+                background: transparent !important;
+              }
+              button { font: inherit; color: inherit; }
+              .launcher-shell {
+                display: flex; flex-direction: column; gap: 14px;
+                height: 100vh; width: 100vw;
+                padding: max(14px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+              }
+              .topbar {
+                display: flex; align-items: center; justify-content: space-between; gap: 14px;
+                background: rgba(9, 5, 6, 0.92); border-radius: var(--radius-xl); padding: 4px;
+              }
+              .top-left-islands { display: flex; align-items: center; gap: 12px; }
+              .brand-island {
+                display: flex; align-items: center; gap: 12px;
+                padding: 8px 18px 8px 10px; border-radius: var(--radius-lg);
+                background: linear-gradient(145deg, rgba(32, 18, 23, 0.96), rgba(20, 12, 15, 0.98));
+                border: 1px solid var(--border-crimson); box-shadow: var(--shadow-tile);
+              }
+              .brand-logo-wrap {
+                width: 42px; height: 42px; border-radius: 12px; overflow: hidden;
+                border: 1px solid var(--border-crimson);
+                box-shadow: 0 4px 14px rgba(0,0,0,0.5), 0 0 16px rgba(239,35,60,0.25);
+                background: #070708; flex-shrink: 0;
+              }
+              .brand-logo-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+              .brand-titles { display: flex; align-items: center; gap: 10px; }
+              .brand-titles h1 { margin: 0; font-size: 18.5px; font-weight: 700; letter-spacing: -0.01em; }
+              .version-chip {
+                display: inline-flex; align-items: center; padding: 3px 10px;
+                border-radius: var(--radius-pill); background: var(--red-soft);
+                border: 1px solid var(--border-crimson); color: var(--red-400);
+                font-size: 12px; font-weight: 600;
+              }
+              .jit-pill {
+                display: inline-flex; align-items: center; gap: 9px; height: 46px; padding: 0 18px;
+                border-radius: var(--radius-lg); background: rgba(24, 15, 18, 0.94);
+                border: 1px solid var(--border-subtle); box-shadow: var(--shadow-tile);
+                color: var(--ink-secondary); font-size: 13px; font-weight: 600; cursor: pointer;
+                transition: all 0.18s ease;
+              }
+              .jit-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-muted); transition: 0.2s ease; }
+              .jit-pill.is-enabled {
+                border-color: var(--border-crimson-strong);
+                background: linear-gradient(135deg, rgba(239, 35, 60, 0.22), rgba(28, 16, 20, 0.96));
+                color: #ffd6dc;
+              }
+              .jit-pill.is-enabled .jit-dot { background: var(--red-400); box-shadow: 0 0 10px var(--red-500); }
+              .topbar-actions { display: flex; align-items: center; gap: 10px; }
+              .icon-btn {
+                display: inline-flex; align-items: center; justify-content: center;
+                width: 46px; height: 46px; border-radius: var(--radius-lg);
+                background: rgba(24, 15, 18, 0.94); border: 1px solid var(--border-subtle);
+                box-shadow: var(--shadow-tile); color: var(--ink-secondary); cursor: pointer;
+                transition: all 0.16s ease;
+              }
+              .icon-btn:active { transform: scale(0.94); }
+              .icon-btn svg { width: 20px; height: 20px; stroke-width: 1.85; }
+
+              .workspace {
+                display: grid; grid-template-columns: 106px minmax(0, 1fr) 292px;
+                gap: 16px; flex: 1; min-height: 0; align-items: stretch;
+              }
+              .nav-rail {
+                display: flex; flex-direction: column; gap: 10px;
+                background: rgba(9, 5, 6, 0.90); padding: 4px; border-radius: var(--radius-xl);
+              }
+              .nav-item {
+                display: flex; flex-direction: column; align-items: center; justify-content: center;
+                gap: 6px; width: 100%; flex: 1; padding: 10px 8px; border-radius: var(--radius-lg);
+                background: rgba(24, 15, 18, 0.92); border: 1px solid var(--border-subtle);
+                box-shadow: var(--shadow-tile); color: var(--ink-muted); font-size: 12px; font-weight: 600;
+                cursor: pointer; transition: all 0.18s ease;
+              }
+              .nav-item svg { width: 22px; height: 22px; stroke-width: 1.8; transition: 0.18s ease; }
+              .nav-item.is-active {
+                color: var(--ink-primary);
+                background: linear-gradient(155deg, rgba(239, 35, 60, 0.28) 0%, rgba(28, 16, 20, 0.98) 100%);
+                border-color: var(--border-crimson-strong);
+                box-shadow: 0 10px 24px rgba(217, 4, 41, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+              }
+              .nav-item.is-active svg { color: var(--red-400); transform: scale(1.06); }
+
+              .main-stage { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+              .game-bento {
+                display: flex; flex-direction: column; gap: 14px; flex: 1; overflow-y: auto; padding-right: 4px;
+              }
+              .release-banner-card {
+                position: relative; padding: 16px 22px; border-radius: var(--radius-lg);
+                background: radial-gradient(circle at 0% 50%, rgba(239, 35, 60, 0.2), transparent 55%),
+                            linear-gradient(160deg, rgba(31, 18, 22, 0.96), rgba(20, 12, 15, 0.98));
+                border: 1px solid var(--border-crimson); box-shadow: var(--shadow-tile); overflow: hidden; flex-shrink: 0;
+              }
+              .release-heading { display: flex; align-items: center; gap: 12px; margin: 0; font-size: 19.5px; font-weight: 700; }
+              .release-heading::before {
+                content: ""; width: 5px; height: 22px; border-radius: 4px;
+                background: var(--red-500); box-shadow: 0 0 12px var(--red-500);
+              }
+              .notes-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+              .notes-section {
+                position: relative; background: linear-gradient(165deg, rgba(28, 17, 21, 0.95), rgba(18, 11, 14, 0.98));
+                border: 1px solid var(--border-subtle); border-radius: var(--radius-xl);
+                box-shadow: var(--shadow-island); padding: 20px;
+              }
+              .notes-section-full { grid-column: 1 / -1; border-color: rgba(239, 35, 60, 0.24); }
+              .section-title {
+                display: inline-flex; align-items: center; gap: 8px; margin: 0 0 14px 0;
+                padding: 4px 12px; border-radius: var(--radius-pill);
+                background: rgba(239, 35, 60, 0.11); border: 1px solid rgba(239, 35, 60, 0.24);
+                font-size: 13.5px; font-weight: 700; color: #ffd4db;
+              }
+              .section-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red-500); box-shadow: 0 0 8px var(--red-500); }
+              .changelog-list {
+                list-style: none; margin: 0; padding: 0;
+                display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 18px;
+              }
+              .changelog-list.single-col { grid-template-columns: 1fr; }
+              .changelog-list li { position: relative; padding-left: 16px; font-size: 13.5px; color: var(--ink-secondary); }
+              .changelog-list li::before {
+                content: ""; position: absolute; left: 0; top: 8px; width: 6px; height: 6px;
+                border-radius: 50%; background: var(--red-400);
+              }
+              .inline-tag {
+                display: inline-block; padding: 1px 7px; margin-left: 4px; border-radius: 6px;
+                font-size: 11px; font-weight: 600; background: var(--red-soft); color: var(--red-400);
+                border: 1px solid rgba(239, 35, 60, 0.25);
+              }
+
+              /* กรอบหน้าต่างโปร่งใสสำหรับหน้าร้าน Modrinth / CurseForge จริง! */
+              .store-viewport-frame {
+                position: relative; flex: 1; border-radius: var(--radius-xl);
+                border: 1.5px solid var(--border-crimson-strong);
+                box-shadow: inset 0 0 24px rgba(239, 35, 60, 0.14);
+                background: transparent;
+                pointer-events: none;
+              }
+
+              .right-panel {
+                display: flex; flex-direction: column; gap: 12px; min-width: 0;
+                background: rgba(9, 5, 6, 0.92); padding: 4px; border-radius: var(--radius-xl);
+              }
+              .account-card {
+                display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+                border-radius: var(--radius-xl);
+                background: linear-gradient(145deg, rgba(239, 35, 60, 0.16), rgba(24, 15, 18, 0.98));
+                border: 1px solid var(--border-crimson); box-shadow: var(--shadow-island); cursor: pointer;
+              }
+              .avatar-frame {
+                width: 44px; height: 44px; border-radius: 12px; padding: 2px;
+                background: linear-gradient(135deg, var(--red-400), var(--red-700));
+                box-shadow: 0 6px 16px rgba(217, 4, 41, 0.34); flex-shrink: 0; overflow: hidden;
+              }
+              .avatar-frame img { width: 100%; height: 100%; border-radius: 10px; display: block; image-rendering: pixelated; object-fit: cover; }
+              .account-name { font-size: 15px; font-weight: 700; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+              .cloud-btn {
+                width: 36px; height: 36px; border-radius: var(--radius-md);
+                background: rgba(255,255,255,0.05); border: 1px solid var(--border-subtle);
+                display: flex; align-items: center; justify-content: center;
+              }
+              .versions-island {
+                display: flex; flex-direction: column; gap: 10px; padding: 15px; flex: 1; min-height: 0;
+                border-radius: var(--radius-xl);
+                background: linear-gradient(165deg, rgba(28, 17, 21, 0.96), rgba(18, 11, 14, 0.99));
+                border: 1px solid var(--border-subtle); box-shadow: var(--shadow-island);
+              }
+              .versions-label { font-size: 13px; font-weight: 700; color: var(--ink-secondary); }
+              .version-list { display: flex; flex-direction: column; gap: 8px; flex: 1; overflow-y: auto; padding-right: 2px; }
+              .version-item {
+                display: flex; align-items: center; justify-content: space-between; gap: 8px;
+                padding: 10px 12px; border-radius: var(--radius-md);
+                background: rgba(13, 8, 10, 0.72); border: 1px solid var(--border-subtle);
+                cursor: pointer; transition: all 0.16s ease;
+              }
+              .version-item.is-selected {
+                background: linear-gradient(90deg, rgba(239, 35, 60, 0.24), rgba(34, 21, 25, 0.96));
+                border-color: var(--border-crimson-strong); box-shadow: 0 6px 16px rgba(217, 4, 41, 0.22);
+              }
+              .version-info { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+              .version-type-icon {
+                width: 24px; height: 24px; border-radius: 7px;
+                background: var(--red-soft); color: var(--red-400);
+                display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 12px;
+              }
+              .version-name { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+              .loader-badge { padding: 2px 7px; border-radius: 6px; background: var(--red-soft); border: 1px solid var(--border-crimson); color: #ffd6dc; font-size: 11px; font-weight: 600; }
+              .mini-gear {
+                width: 26px; height: 26px; border-radius: 50%; border: none;
+                background: rgba(255,255,255,0.08); color: var(--ink-secondary);
+                display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+              }
+              .btn-add-version {
+                width: 100%; padding: 11px; border-radius: var(--radius-md);
+                background: rgba(255, 255, 255, 0.04); border: 1px dashed var(--border-crimson);
+                color: var(--ink-primary); font-size: 13.5px; font-weight: 600; cursor: pointer;
+              }
+              .launch-island {
+                padding: 13px; border-radius: var(--radius-xl);
+                background: radial-gradient(circle at 50% 0%, rgba(239, 35, 60, 0.26), transparent 70%),
+                            linear-gradient(165deg, rgba(32, 18, 22, 0.98), rgba(19, 11, 14, 0.99));
+                border: 1px solid var(--border-crimson); box-shadow: var(--shadow-island);
+              }
+              .btn-play {
+                width: 100%; height: 56px; border-radius: var(--radius-lg);
+                border: 1px solid rgba(255, 145, 160, 0.45);
+                background: linear-gradient(135deg, var(--red-400) 0%, var(--red-500) 48%, var(--red-600) 100%);
+                color: #fff; display: flex; align-items: center; justify-content: center; gap: 8px;
+                font-size: 15px; font-weight: 700; cursor: pointer; box-shadow: var(--shadow-play);
+                transition: transform 0.16s ease, filter 0.16s ease;
+              }
+              .btn-play:active { transform: scale(0.96); }
+              .btn-play svg { width: 22px; height: 22px; fill: currentColor; }
+
+              @keyframes navTilePop { 0% { transform: scale(0.94); } 55% { transform: scale(1.03); } 100% { transform: scale(1); } }
+              @keyframes navIconBounce { 0% { transform: scale(0.85) translateY(2px); } 60% { transform: scale(1.16) translateY(-2px); } 100% { transform: scale(1.06) translateY(0); } }
+              @keyframes tabEnterForward { from { opacity: 0; transform: translateY(16px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+              @keyframes tabEnterBackward { from { opacity: 0; transform: translateY(-16px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+              @keyframes crimsonSheen { 0% { opacity: 0.9; transform: translateX(-100%); } 100% { opacity: 0; transform: translateX(100%); } }
+              @keyframes pillTogglePop { 0% { transform: scale(0.96); } 60% { transform: scale(1.03); } 100% { transform: scale(1); } }
+
+              .nav-item.is-just-selected { animation: navTilePop 0.36s cubic-bezier(0.22, 1, 0.36, 1); }
+              .nav-item.is-just-selected svg { animation: navIconBounce 0.42s cubic-bezier(0.34, 1.56, 0.64, 1); }
+              .jit-pill.is-toggling, .version-item.is-just-picked { animation: pillTogglePop 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+              .game-bento.tab-anim-forward .release-banner-card, .store-viewport-frame.tab-anim-forward { animation: tabEnterForward 0.34s cubic-bezier(0.22, 1, 0.36, 1) both; }
+              .game-bento.tab-anim-forward .notes-section:nth-child(1) { animation: tabEnterForward 0.38s cubic-bezier(0.22, 1, 0.36, 1) 0.045s both; }
+              .game-bento.tab-anim-forward .notes-section:nth-child(2) { animation: tabEnterForward 0.38s cubic-bezier(0.22, 1, 0.36, 1) 0.09s both; }
+              .game-bento.tab-anim-forward .notes-section:nth-child(3) { animation: tabEnterForward 0.38s cubic-bezier(0.22, 1, 0.36, 1) 0.13s both; }
+              .game-bento.tab-anim-backward .release-banner-card, .store-viewport-frame.tab-anim-backward { animation: tabEnterBackward 0.34s cubic-bezier(0.22, 1, 0.36, 1) both; }
+              .game-bento.tab-anim-forward .release-banner-card::after, .game-bento.tab-anim-backward .release-banner-card::after,
+              .store-viewport-frame.tab-anim-forward::after, .store-viewport-frame.tab-anim-backward::after {
+                content: ""; position: absolute; inset: 0; pointer-events: none;
+                background: linear-gradient(105deg, transparent 20%, rgba(251, 75, 100, 0.16) 50%, transparent 80%);
+                animation: crimsonSheen 0.55s ease-out both;
+              }
+            </style>
+          </head>
+          <body>
+            <div class="launcher-shell">
+              <header class="topbar">
+                <div class="top-left-islands">
+                  <div class="brand-island">
+                    <div class="brand-logo-wrap">
+                      <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFgAAABYCAIAAAD+96djAAAIgklEQVR42uVcTWzTSBS2mwZSkUC7yWqbn8b22C0sCCrEarkBEgc4c1iu/CxaOFJOnLpi1Z5ZibIHpOWAxIUjJ6RyAWkRUrlQIbWVoF2QOIDEAQELNOPZNx7bcfwXJ7HHbXiVajdx6vc+v/fmvZnJJxw6dAipCgJREVKMg6rSc1WlR0sURalUKsViqVAoDA0NZbPZTCYz0K0Yn804zoOuifQf7IvhNygG6oGSxWIRFAa1NdUpmuOgMQM1w1ABGaIyCAzzGSjwoxkvVKvV4eHhrVu3CptQQG1QvlKpImqw+VyR2vKQkYGKoFIQqN2KyqBA5nVIrdVqO3bsAJiFTS5gAhhSrdU0ywsMh2hCQYEwcTA9QjFepGelUmnLli1CHwmYU/q+ZMWE1nQKIxtYoWE4AgsMSZIBP6FPBUyTZNmRNFhkUI9QkRUTIGP1ej6fF+O+vbiRsIBUKtXrGlIdgYIEyKsWEqokS4V8XvgGJF8oyLKkOpKEgBz+0McRIYreGBnWWDSYo4ZiugNkR6GvI8IrkDvNggJZHlGr1lxjhPgNBAiYDGMqModPo5xMMShEUYSiMC2fAsNVWl0gOmqUK9V4qyaxkysf/fNo9cVqWg4IhkPpzCpLBEUojyfv92K9Xtd1nehkcnIyLSzAfAqELMvd9RGiGENQrK+v65YMDg6m1Y8osiyMlstpZYcbN26YGGD66969e2lpAn2qAO1qKvcGT4SI0B1CCNm/f38qylAQoN5MJUG8e/fOiQJziq9fv4piCrmiUMgLQ0NDnIZJx/nly5eZ5dQRMHYCcv2v6/yRyOWGhGw2y/muIyMjukfsMIEAgaGEs0o0T/eSq7t7dCvLK4TotkcwhyCOGHn79m2MOogRLqNl1EBmgGerc/bsr6684MoUzDWmp6d5Fvm0tA0pb5O4HyE+xvviEjQ/JiYFRGIe4dX4yZMnLTYbUYExJsTHSV48f87XIzKcPOLIkSJSf3DGRoucOXO6D4H48uWLNxwww8IfENJYb/QbEPPz8yQoNQT4CMuaS0tLYt8ky3K5TBxpgOidyeHDh/sBCFeL6ecFwQ5ihU/SSvIAYu7atTArI7gJ1vHCwkLiQGSSzBGlUokFBabPFUeGwCeDTu7blzQQSS1tQpL79OkTCc+OUYZSzFoQkjW6AbErTVILDSiuz507p7MciVntbFiEWy2EairoT4/cvn07oR69fWh0feNt2/LwDJvhgNulBrgSB3sENhvTXbt2bYhkKUZ+a23tX2xV0CxDRM6UgXhAZdFoNDZTjjhx4kTgQID1jsUJItb/vHp1cwyfgKxdOJOo1ROO/g4EyNjY2CYA4sGDB+7nidv3Vx3JmzdvNnpoHDt2rNsn3VkE/T49HeNsRcweAdV0S4up9xoWwcmVRlyM67VxegQ8ivvz96ObTqwenPhCYkdTMExra2sbEYifDhwghHRTOLb3DtLyjmNq78KFCxGDQuQGxOf/PkfwduzuJ3CELOK5xol3LCumveYIe1Xq4cOHnloQ26Nd8DRMSMPp403EDQQ9vn79WuQWGuF3kuqS2WJiHGYi1n3NC5rRdtUgGJt/E0/WPHr06IaoIyYmJnC7B+5GKqjWwm2bVPcJiQuIWHLE4uKiaQOOaBhuHybWChjWA7MJvPvq1Sux5/EuNiAC5+NCuk/smZBrW1H4DaixrN0OiPGNGsePH+/MyXuuLiHczv92Pv06Imwhqz0CuIOy0uVWVsisrq72WFknVWKDl+IG7uCh9tCIgTvEuAcu/u7z1KnT3VgVDorf8HLlyh8pdJ8dOd7y8oq7lOrI/1v7Ed/xpaMNFKnNUG3fvt2CADfh8J1i6bb5kCQplu478am6S1OX2o+XAVuHQl5h/2Rubm4zrWt8/PjRpwSKOKAS/9acTQJvsiW/0R9GfbpyrONoQwXxWxmFf7j7x90xprN4gBDb3XV2ZpZiETC/gjFut0XAPV7euXMnoS0CcVaWvjCbbh6Egr3w4Wc/ad1hBCkjm9hm7WTXPkEURdEb4RkBR8kaUKft3bu3l7YqQmgkvGPm7t273VeQ1gcfP36cqJI8gIDGtNFo9DKpDR/nsVHEFRpJZKM9e/aEbI4h4TM6Ojn480EhYUk8RzQb04WF7hqNp08XOajHdXuhOXODfTYEBO0e4Lu9kNcWZLpEjn1nqQOzwy8nTyYVrr0A0bs+z54988kJ2L8NXVpaSjaLc/MI724bs8QK3ouO7Ul7unLDj7ciKSBCfOfixYusBXG26t7pp6mpKYGj8Bs1nPLy5Ut7k5mz1rYFLuCsEgWB/1eZRkdH/bemW1EDF3BWiS6gcvtyW0tjOjvr34bq+szMDH99crkcp687euX9+/fe5PDhw4dUlKEgFL9L5wuwE+MTUD67UuXOnTtTUYaCUE7vK9E3/77Z3JRK9Fu3bnErHFxCvxIty1LXZFu9zx3jRoNN0gIcCW2Pb6skmI8UmfJH8KFN8NVsfHycjZ4J7S2OIiZtgopQpVzmXE2IrXX38vJKWig0iTRS5xsKp1ZJ+nlQahWDhkwwiAsRoNJnhGwurH3zBZhcq46pmsY8gnHToSTol3im3i4ETLapyQQniWMfE3J5BYylJG0mSxsSLJI66hayJOW/IYo2mVFxUWoyTRMshjaT2HSsPtb3WBTyhToj7XOQngpIbTJZMqpXSZb6m8bR8AWLuNNiexVM6w0+S0VFFtur2p/EnjQ7WtyNGmO7NQ6akSyZ5YhR/ppRQo+1Kg+qVzHyNV0PK4zqtVar2Ry3qEl2S881g7RPUSwCZMtTmnynKiX/rQwPj8RC/st/gGTkv9VqTVUZXaPWSoeMNJPy1UqWNsMpslmQLc5Lho6sKJVypVgsGnTQucHBwV7ooBMSUAkUy+WcdNAyss1uZkfDPk1DSDMjRVP/B55mbdZNaHBWAAAAAElFTkSuQmCC" alt="Witch">
+                    </div>
+                    <div class="brand-titles">
+                      <h1>Witch ตัวเรียกใช้งาน</h1>
+                      <span class="version-chip">v0.0.5</span>
+                    </div>
+                  </div>
+                  <button type="button" id="jitToggleBtn" class="jit-pill">
+                    <span class="jit-dot"></span>
+                    <span id="jitStatusText">JIT: Checking...</span>
+                  </button>
+                </div>
+
+                <div class="topbar-actions">
+                  <button type="button" class="icon-btn" onclick="tapTopIcon(0)" title="รายการดาวน์โหลด">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v8"></path><path d="m8.5 12.5 3.5 3.5 3.5-3.5"></path></svg>
+                  </button>
+                  <button type="button" class="icon-btn" onclick="tapTopIcon(1)" title="โฟลเดอร์เกม">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"></path></svg>
+                  </button>
+                  <button type="button" class="icon-btn" onclick="tapTopIcon(2)" title="ตั้งค่า">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+                  </button>
+                </div>
+              </header>
+
+              <div class="workspace">
+                <nav class="nav-rail">
+                  <button type="button" class="nav-item is-active" data-tab="game" data-idx="0">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="2" y="6" width="20" height="12" rx="4"></rect><path d="M6 12h4M8 10v4"></path><circle cx="15.5" cy="11" r="1"></circle><circle cx="17.5" cy="13" r="1"></circle></svg>
+                    <span>Game</span>
+                  </button>
+                  <button type="button" class="nav-item" data-tab="mod" data-idx="1">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
+                    <span>Mod</span>
+                  </button>
+                  <button type="button" class="nav-item" data-tab="modpack" data-idx="2">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+                    <span>Modpack</span>
+                  </button>
+                  <button type="button" class="nav-item" data-tab="shader" data-idx="3">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.92 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.12-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.96 6.01 17.46 2 12 2z"></path></svg>
+                    <span>Shader</span>
+                  </button>
+                  <button type="button" class="nav-item" data-tab="resource" data-idx="4">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z"></path><path d="M2 13h15"></path></svg>
+                    <span>Resource</span>
+                  </button>
+                  <button type="button" class="nav-item" data-tab="maps" data-idx="5">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"></polygon><line x1="9" y1="3" x2="9" y2="18"></line><line x1="15" y1="6" x2="15" y2="21"></line></svg>
+                    <span>Maps</span>
+                  </button>
+                </nav>
+
+                <main class="main-stage" id="mainStageBox">
+                  <section class="game-bento tab-anim-forward" id="gameTabView">
+                    <div class="release-banner-card">
+                      <h2 class="release-heading">Witch Launcher 0.0.5 — Red Ultra Edition</h2>
+                    </div>
+                    <div class="notes-grid">
+                      <div class="notes-section notes-section-full">
+                        <h3 class="section-title"><span class="section-dot"></span> Added:</h3>
+                        <ul class="changelog-list">
+                          <li>FSR 1, 2, and 3 <span class="inline-tag">beta</span></li>
+                          <li>MADI Frame Generation 120Hz</li>
+                          <li>Apple A16 Native <span class="inline-tag">-O3</span></li>
+                          <li>FSR-Aware Hotbar 1–9 Touch Fix</li>
+                          <li>MobileGlues + Metal Rendering</li>
+                          <li>Built-in StikJIT <span class="inline-tag">Experimental</span></li>
+                          <li>Modpack installation from Modrinth &amp; CurseForge</li>
+                          <li>File backup &amp; Controls directory</li>
+                        </ul>
+                      </div>
+                      <div class="notes-section">
+                        <h3 class="section-title"><span class="section-dot"></span> UI Fixes:</h3>
+                        <ul class="changelog-list single-col">
+                          <li>Modular Crimson Bento Islands + Spring &amp; Sheen Choreography</li>
+                          <li>Redesigned account &amp; version selector panel</li>
+                          <li>Live Modrinth / CurseForge browser inside Bento viewport</li>
+                        </ul>
+                      </div>
+                      <div class="notes-section">
+                        <h3 class="section-title"><span class="section-dot"></span> Core Fixes:</h3>
+                        <ul class="changelog-list single-col">
+                          <li>100% Direct Sync with native game launcher &amp; version profiles</li>
+                          <li>Accurate 1–9 hotbar slot touch with FSR scaling enabled</li>
+                        </ul>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section class="store-viewport-frame" id="storeViewport" hidden></section>
+                </main>
+
+                <aside class="right-panel">
+                  <div class="account-card" onclick="sendNative('tapAccount', '')">
+                    <div class="avatar-frame">
+                      <img id="avatarImg" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQCAIAAAABc2X6AAADfklEQVR42u3cS2/TQBAA4D0iECqUlj5Qksa7a9zYVhvH1ETqu6UPCQVBe4kqqkqll3IBhGjhUAmBKiEOcODGP+DKgZ8Hs2snMX0MTSKV2J50VLlN7MznWa83hwyTAh6SCxN+N0I0t6UolkTeFSMT4rYnblXEzXjMlQb/S8Rz8EQ/JAbpQZIlkTOFEc+fq22gCQ4UbWQxp34FV0/A6ywxBocon0L2GvhEQMJWcUgaeVUtQHJQqRJyVTyFZ6E9bjal4YhRD6X2LBjCzl+3831WcRiqJ3hYYckbbMYjp6lPgQmFheHxT2rPg1WMjw2YPM9VoU0th2JHQ1r/weW4LEyKwQtqex8MUSr0m8Vc43qW0TWsR7m0RHvaRIBDs7qkpZ6eogqrqhsTYqgtbVLA4diWhiHDIa0KzU2YpdrVJggMAXOYaA5pmKguMicnGlwq9JlGgYdDGu63HWiTBVZFHhvS92GjKEauieErZ0ZnJ6L709HNkZE1iRQG44XR87QpA0PAMpmJ3EB2wDA3M3GnLztgWEQy5AJOHxguY4Zo0weGz5LZAkMQmMBpA5+3EAvj++46Ej/fbiPx68NzJPB9f7yqI4Fn5ct+JAhMYAITmMAEJjCBLw+M74y/MZ50N6RuAhcRmMAEJjCBCUxgAl8eGN/5N/p4MvMJiW7Swo+MZ4W/L4EJTGACE5jABCbw5YG7WVrisT8/2XH06FqawAQmMIEJTGACE7gt8Nf6HBJftmeRWJc3kDhYvNdxLOauIoFn9X6jigSBCUzgBIOPHt9nx5sz2QEf1gL25mE1O+D9VZ89W/azA96aL7NadSI74LUpl1Xs8Y8b01kAH9SCsmOpL1vurfjfdmbPDHyKx9PCT0c3++JZnXcidlf86PvDCxXn89Z0usHH9em5it1qa7Gz7KUb/HTJU20AGk0PZNm1Xj8K0gp+UQs825K6RUmzcYlY8p2jzWr6wO8gT9/lum9H1MdD6r4HsLEauCfMSQeD9kHghl12YhUOf3T7EqhzfGwnGvyyFiz4TquvEBRVAlg1rPmr51DZuQtzWDhvJxQMczLMUp5jRb14ZKu1UvMaNnV/i7DDknp6oWLvrfpws04WGBKG+62+A4mo645qWRKyVVMpJlWHJc1stGyJ+hJpedm21qYcWILur/mHp/C9AIZPfJAYpAdJrk+5kHA8/9bIbfzzDz48OJsBv5E7AAAAAElFTkSuQmCC" alt="Starshow">
+                    </div>
+                    <div class="account-name" id="accountNameText">Starshow</div>
+                    <div class="cloud-btn">
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path><path d="M12 13v6"></path><path d="m9.5 15.5 2.5-2.5 2.5 2.5"></path></svg>
+                    </div>
+                  </div>
+
+                  <div class="versions-island">
+                    <div class="versions-label">รุ่นต่างๆ</div>
+                    <div class="version-list" id="versionList"></div>
+                    <button type="button" class="btn-add-version" onclick="sendNative('tapAddVersion', '')">+ เพิ่มเวอร์ชัน</button>
+                  </div>
+
+                  <div class="launch-island">
+                    <button type="button" class="btn-play" id="launchBtn" onclick="triggerPlay()">
+                      <svg viewBox="0 0 24 24"><polygon points="7 5 19 12 7 19 7 5"></polygon></svg>
+                    </button>
+                  </div>
+                </aside>
+              </div>
+            </div>
+
+            <script>
+              let appState = {
+                activeTab: 'game',
+                selectedIdx: 0,
+                versions: []
+              };
+
+              function sendNative(action, payload) {
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.witchBridge) {
+                  window.webkit.messageHandlers.witchBridge.postMessage({ action: action, payload: payload });
+                }
+              }
+
+              function tapTopIcon(idx) {
+                sendNative('tapTopRight', idx);
+              }
+
+              function triggerPlay() {
+                const btn = document.getElementById('launchBtn');
+                btn.style.filter = 'brightness(1.18)';
+                setTimeout(() => { btn.style.filter = ''; }, 200);
+                sendNative('tapPlay', appState.selectedIdx);
+              }
+
+              function reportHoleRect() {
+                const box = document.getElementById('storeViewport');
+                if (!box || box.hidden) {
+                  sendNative('setHoleRect', { active: false, x: 0, y: 0, w: 0, h: 0 });
+                } else {
+                  const r = box.getBoundingClientRect();
+                  sendNative('setHoleRect', { active: true, x: r.left, y: r.top, w: r.width, h: r.height });
+                }
+              }
+
+              window.syncNativeUI = function(data) {
+                if (data.accountName) {
+                  document.getElementById('accountNameText').textContent = data.accountName;
+                }
+                if (data.jitText) {
+                  const jitBtn = document.getElementById('jitToggleBtn');
+                  const jitTxt = document.getElementById('jitStatusText');
+                  jitTxt.textContent = data.jitText;
+                  const en = data.jitText.includes('✓') || data.jitText.toLowerCase().includes('enable') || data.jitText.toLowerCase().includes('stik');
+                  jitBtn.classList.toggle('is-enabled', en);
+                }
+                if (Array.isArray(data.versions) && data.versions.length > 0) {
+                  appState.versions = data.versions;
+                  if (typeof data.selectedIdx === 'number' && data.selectedIdx >= 0 && data.selectedIdx < data.versions.length) {
+                    appState.selectedIdx = data.selectedIdx;
+                  }
+                  renderVersionList();
+                }
+              };
+
+              function renderVersionList() {
+                const el = document.getElementById('versionList');
+                el.innerHTML = '';
+                appState.versions.forEach(function(item, idx) {
+                  const row = document.createElement('div');
+                  row.className = 'version-item' + (idx === appState.selectedIdx ? ' is-selected' : '');
+
+                  const info = document.createElement('div');
+                  info.className = 'version-info';
+
+                  const ic = document.createElement('span');
+                  ic.className = 'version-type-icon';
+                  ic.textContent = item.loader ? '⛓' : '❖';
+
+                  const nm = document.createElement('span');
+                  nm.className = 'version-name';
+                  nm.textContent = item.name;
+
+                  info.appendChild(ic);
+                  info.appendChild(nm);
+
+                  if (item.loader) {
+                    const bg = document.createElement('span');
+                    bg.className = 'loader-badge';
+                    bg.textContent = item.loader;
+                    info.appendChild(bg);
+                  }
+
+                  const gear = document.createElement('button');
+                  gear.type = 'button';
+                  gear.className = 'mini-gear';
+                  gear.textContent = '⚙';
+                  gear.onclick = function(e) {
+                    e.stopPropagation();
+                    sendNative('tapVersionGear', idx);
+                  };
+
+                  row.appendChild(info);
+                  row.appendChild(gear);
+
+                  row.onclick = function() {
+                    appState.selectedIdx = idx;
+                    row.classList.add('is-just-picked');
+                    sendNative('tapVersionRow', idx);
+                    renderVersionList();
+                  };
+                  el.appendChild(row);
+                });
+              }
+
+              document.getElementById('jitToggleBtn').addEventListener('click', function() {
+                this.classList.remove('is-toggling');
+                void this.offsetWidth;
+                this.classList.add('is-toggling');
+                sendNative('tapJIT', '');
+              });
+
+              const navButtons = Array.from(document.querySelectorAll('.nav-item'));
+              const gameTabView = document.getElementById('gameTabView');
+              const storeViewport = document.getElementById('storeViewport');
+
+              navButtons.forEach(function(btn) {
+                btn.addEventListener('click', function() {
+                  const tab = btn.getAttribute('data-tab');
+                  const idx = parseInt(btn.getAttribute('data-idx'), 10);
+                  const prevIdx = navButtons.findIndex(b => b.getAttribute('data-tab') === appState.activeTab);
+
+                  navButtons.forEach(item => {
+                    item.classList.toggle('is-active', item === btn);
+                    item.classList.remove('is-just-selected');
+                  });
+                  void btn.offsetWidth;
+                  btn.classList.add('is-just-selected');
+
+                  sendNative('tapLeftNav', idx);
+
+                  const anim = idx >= prevIdx ? 'tab-anim-forward' : 'tab-anim-backward';
+                  appState.activeTab = tab;
+
+                  if (tab === 'game') {
+                    document.body.classList.remove('is-store-mode');
+                    storeViewport.hidden = true;
+                    gameTabView.hidden = false;
+                    gameTabView.classList.remove('tab-anim-forward', 'tab-anim-backward');
+                    void gameTabView.offsetWidth;
+                    gameTabView.classList.add(anim);
+                  } else {
+                    document.body.classList.add('is-store-mode');
+                    gameTabView.hidden = true;
+                    storeViewport.hidden = false;
+                    storeViewport.classList.remove('tab-anim-forward', 'tab-anim-backward');
+                    void storeViewport.offsetWidth;
+                    storeViewport.classList.add(anim);
+                  }
+                  setTimeout(reportHoleRect, 30);
+                });
+              });
+
+              window.addEventListener('resize', reportHoleRect);
+              sendNative('ready', '');
+            </script>
+          </body>
+          </html>
+          HTML_EOF
+
           python3 - << 'PY_EOF'
-          import os, re
+          import os, re, base64
 
           if not os.path.isdir("Natives"):
               raise SystemExit(0)
+
+          with open("/tmp/witch_red_bento_v3.html", "rb") as f:
+              b64_html = base64.b64encode(f.read()).decode("ascii")
 
           app_name = os.environ.get("INPUT_APP_NAME", "Witch Red").strip()
           main_plist = os.path.join("Natives", "Info.plist")
@@ -537,282 +1116,345 @@ jobs:
                       f.write(pl)
                   print("Updated CFBundleDisplayName to:", app_name)
 
-          # 1. แพตช์โค้ด SwiftUI / Objective-C ของหน้าจริงของ Witch (เปลี่ยนปุ่ม Play ขาวจืดเป็นแดง Crimson + แต่งสี SwiftUI/UIKit)
-          for root, _, files in os.walk("Natives"):
-              if "external" in root or "build" in root:
-                  continue
-              for fn in files:
-                  p = os.path.join(root, fn)
-                  if fn.endswith(".swift"):
-                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
-                          sw = f.read()
-                      orig_sw = sw
-                      # เปลี่ยนปุ่มขาวพื้นหลัง Color.white ในหน้า Launcher SwiftUI ให้เป็นสีแดง Crimson #ef233c
-                      if ("Modpack" in sw or "Shader" in sw or "JIT" in sw or "play.fill" in sw or "Launcher" in fn):
-                          sw = re.sub(
-                              r"\.background\(\s*Color\.white\s*\)",
-                              ".background(LinearGradient(colors: [Color(red: 0.984, green: 0.294, blue: 0.392), Color(red: 0.851, green: 0.016, blue: 0.161)], startPoint: .topLeading, endPoint: .bottomTrailing))",
-                              sw
-                          )
-                          sw = re.sub(
-                              r"Color\(\s*white\s*:\s*0\.0[0-9]*\s*\)",
-                              "Color(red: 0.035, green: 0.020, blue: 0.024)",
-                              sw
-                          )
-                      if sw != orig_sw:
-                          with open(p, "w", encoding="utf-8") as f:
-                              f.write(sw)
-                          print("Patched SwiftUI Crimson styling in:", p)
-
-          # 2. ฉีด Native Live Layer Engine ที่สแกนและแปลงหน้าจอจริงของ Witch ทุกเฟรม (ซิงก์ปุ่มจริง 100% ไม่ซ้อนหน้าทับ!)
-          native_sync_theme = r'''
-          // WITCH_LIVE_CRIMSON_BENTO_SYNC
+          objc_code = r'''
+          // WITCH_HYBRID_BENTO_SYNC_V3
           #import <UIKit/UIKit.h>
-          #import <QuartzCore/QuartzCore.h>
+          #import <WebKit/WebKit.h>
           #import <objc/runtime.h>
+          #include <dlfcn.h>
 
-          #define WC_BG_DARK     [UIColor colorWithRed:9/255.0   green:5/255.0   blue:6/255.0   alpha:1.0]
-          #define WC_CARD_BG     [UIColor colorWithRed:24/255.0  green:14/255.0  blue:18/255.0  alpha:0.92]
-          #define WC_RED_400     [UIColor colorWithRed:251/255.0 green:75/255.0  blue:100/255.0 alpha:1.0]
-          #define WC_RED_500     [UIColor colorWithRed:239/255.0 green:35/255.0  blue:60/255.0  alpha:1.0]
-          #define WC_RED_600     [UIColor colorWithRed:217/255.0 green:4/255.0   blue:41/255.0  alpha:1.0]
-          #define WC_BORDER_RED  [UIColor colorWithRed:239/255.0 green:35/255.0  blue:60/255.0  alpha:0.38]
-          #define WC_BORDER_GLOW [UIColor colorWithRed:251/255.0 green:75/255.0  blue:100/255.0 alpha:0.65]
+          static NSString *const kWitchHybridB64 = @"__B64_HTML__";
 
-          static BOOL wc_isGameActiveInWindow(UIWindow *win) {
-              if (!win) return NO;
-              UIViewController *vc = win.rootViewController;
-              while (vc) {
-                  if ([NSStringFromClass([vc class]) containsString:@"Surface"]) return YES;
-                  if (vc.presentedViewController) {
-                      vc = vc.presentedViewController;
-                  } else if ([vc isKindOfClass:[UINavigationController class]]) {
-                      vc = ((UINavigationController *)vc).visibleViewController;
-                  } else {
-                      break;
-                  }
-              }
-              return NO;
-          }
-
-          static void wc_playSpringPopOnView(UIView *v) {
-              if (!v) return;
-              CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
-              pop.values = @[@0.94, @1.04, @1.0];
-              pop.keyTimes = @[@0.0, @0.55, @1.0];
-              pop.duration = 0.34;
-              pop.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
-              [v.layer addAnimation:pop forKey:@"wcSpringPop"];
-          }
-
-          static void wc_playCrimsonSheenOnView(UIView *target) {
-              if (!target || target.bounds.size.width < 60 || target.bounds.size.height < 36) return;
-              for (CALayer *ly in [target.layer.sublayers copy]) {
-                  if ([ly.name isEqualToString:@"wcSheenLayer"]) [ly removeFromSuperlayer];
-              }
-              CAGradientLayer *sheen = [CAGradientLayer layer];
-              sheen.name = @"wcSheenLayer";
-              sheen.frame = target.bounds;
-              sheen.cornerRadius = target.layer.cornerRadius;
-              sheen.colors = @[
-                  (id)[UIColor clearColor].CGColor,
-                  (id)[UIColor colorWithRed:251/255.0 green:75/255.0 blue:100/255.0 alpha:0.20].CGColor,
-                  (id)[UIColor clearColor].CGColor
-              ];
-              sheen.startPoint = CGPointMake(0.0, 0.3);
-              sheen.endPoint   = CGPointMake(1.0, 0.7);
-              sheen.locations  = @[@0.2, @0.5, @0.8];
-              [target.layer addSublayer:sheen];
-
-              CABasicAnimation *sweep = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
-              sweep.fromValue = @(-target.bounds.size.width * 0.9);
-              sweep.toValue   = @(target.bounds.size.width * 0.9);
-              sweep.duration  = 0.55;
-              sweep.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
-
-              CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
-              fade.fromValue = @1.0;
-              fade.toValue   = @0.0;
-              fade.duration  = 0.55;
-
-              CAAnimationGroup *grp = [CAAnimationGroup animation];
-              grp.animations = @[sweep, fade];
-              grp.duration = 0.55;
-              grp.removedOnCompletion = YES;
-              [sheen addAnimation:grp forKey:@"wcSheenAnim"];
-
-              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.58 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                  [sheen removeFromSuperlayer];
-              });
-          }
-
-          static void wc_styleLayerTree(CALayer *layer, CGSize winSize, int depth) {
-              if (!layer || depth > 14) return;
-              if ([layer.name hasPrefix:@"wc"]) return;
-
-              CGRect f = layer.frame;
-              CGColorRef bg = layer.backgroundColor;
-              if (bg) {
-                  size_t n = CGColorGetNumberOfComponents(bg);
-                  const CGFloat *c = CGColorGetComponents(bg);
-                  CGFloat r = (n >= 3) ? c[0] : c[0];
-                  CGFloat g = (n >= 3) ? c[1] : c[0];
-                  CGFloat b = (n >= 3) ? c[2] : c[0];
-                  CGFloat a = c[n - 1];
-
-                  // 1) ตรวจจับปุ่ม Play สีขาวขวาล่างของเดิม (r>0.88, g>0.88, b>0.88) -> แปลงเป็นปุ่มแดงเรืองแสง Crimson Gradient!
-                  if (a > 0.7 && r > 0.85 && g > 0.85 && b > 0.85 && f.size.width >= 120 && f.size.width <= 420 && f.size.height >= 36 && f.size.height <= 90) {
-                      layer.backgroundColor = WC_RED_500.CGColor;
-                      layer.cornerRadius = MAX(layer.cornerRadius, 16.0);
-                      layer.borderWidth = 1.2;
-                      layer.borderColor = WC_BORDER_GLOW.CGColor;
-                      layer.shadowColor = WC_RED_600.CGColor;
-                      layer.shadowOpacity = 0.55;
-                      layer.shadowRadius = 16.0;
-                      layer.shadowOffset = CGSizeMake(0, 6);
-                  }
-                  // 2) ตรวจจับพื้นหลังสีดำเทาหลักเต็มจอ -> ย้อมเป็นดำอมแดง #090506
-                  else if (a > 0.85 && r < 0.12 && g < 0.12 && b < 0.14 && f.size.width > winSize.width * 0.7 && f.size.height > winSize.height * 0.7) {
-                      layer.backgroundColor = WC_BG_DARK.CGColor;
-                  }
-                  // 3) ตรวจจับการ์ด/กรอบสีเทาเข้มของหน้า Launcher (แถบซ้าย, การ์ดกลาง, การ์ด Starshow, รายการรุ่น 1.21.1) -> แต่งขอบไฟแดง Bento!
-                  else if (a > 0.25 && r < 0.26 && g < 0.26 && b < 0.28 && !(r > g + 0.04) && f.size.width >= 42 && f.size.height >= 30 && f.size.width < winSize.width * 0.96) {
-                      layer.backgroundColor = [UIColor colorWithRed:26/255.0 green:14/255.0 blue:18/255.0 alpha:MIN(0.95, a + 0.12)].CGColor;
-                      if (layer.cornerRadius < 10.0 && f.size.height >= 36) {
-                          layer.cornerRadius = 16.0;
-                      }
-                      layer.borderWidth = MAX(layer.borderWidth, 1.0);
-                      layer.borderColor = WC_BORDER_RED.CGColor;
-                  }
-              }
-
-              for (CALayer *sub in [layer.sublayers copy]) {
-                  wc_styleLayerTree(sub, winSize, depth + 1);
+          static void wh_swizzle(Class cls, SEL origSel, SEL swizSel) {
+              Method origM = class_getInstanceMethod(cls, origSel);
+              Method swizM = class_getInstanceMethod(cls, swizSel);
+              if (!origM || !swizM) return;
+              BOOL added = class_addMethod(cls, origSel, method_getImplementation(swizM), method_getTypeEncoding(swizM));
+              if (added) {
+                  class_replaceMethod(cls, swizSel, method_getImplementation(origM), method_getTypeEncoding(origM));
+              } else {
+                  method_exchangeImplementations(origM, swizM);
               }
           }
 
-          static void wc_installAmbientGlowIfNeeded(UIWindow *win) {
-              if (!win) return;
-              UIView *glow = [win viewWithTag:936950];
-              if (wc_isGameActiveInWindow(win)) {
-                  glow.hidden = YES;
-                  return;
-              }
-              if (!glow) {
-                  glow = [[UIView alloc] initWithFrame:win.bounds];
-                  glow.tag = 936950;
-                  glow.userInteractionEnabled = NO;
-                  glow.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-                  glow.backgroundColor = [UIColor clearColor];
-
-                  CAGradientLayer *g1 = [CAGradientLayer layer];
-                  g1.name = @"wcGlowTopLeft";
-                  g1.type = kCAGradientLayerRadial;
-                  g1.frame = win.bounds;
-                  g1.colors = @[
-                      (id)[UIColor colorWithRed:217/255.0 green:4/255.0 blue:41/255.0 alpha:0.17].CGColor,
-                      (id)[UIColor clearColor].CGColor
-                  ];
-                  g1.startPoint = CGPointMake(0.12, 0.08);
-                  g1.endPoint   = CGPointMake(0.65, 0.65);
-                  [glow.layer addSublayer:g1];
-
-                  CAGradientLayer *g2 = [CAGradientLayer layer];
-                  g2.name = @"wcGlowBottomRight";
-                  g2.type = kCAGradientLayerRadial;
-                  g2.frame = win.bounds;
-                  g2.colors = @[
-                      (id)[UIColor colorWithRed:239/255.0 green:35/255.0 blue:60/255.0 alpha:0.14].CGColor,
-                      (id)[UIColor clearColor].CGColor
-                  ];
-                  g2.startPoint = CGPointMake(0.86, 0.90);
-                  g2.endPoint   = CGPointMake(0.35, 0.35);
-                  [glow.layer addSublayer:g2];
-
-                  [win addSubview:glow];
-              }
-              glow.hidden = NO;
-              glow.frame = win.bounds;
-              for (CALayer *ly in glow.layer.sublayers) {
-                  ly.frame = glow.bounds;
-              }
-              [win bringSubviewToFront:glow];
-          }
-
-          @interface UIApplication (WitchLiveCrimsonSync)
-          - (void)wc_sendEvent:(UIEvent *)event;
+          @interface WitchHybridBentoView : UIView <WKScriptMessageHandler>
+          @property (nonatomic, strong) WKWebView *webView;
+          @property (nonatomic, assign) CGRect passThroughRect;
+          @property (nonatomic, assign) BOOL passThroughActive;
+          @property (nonatomic, strong) NSMutableArray<NSValue *> *versionCenters;
+          @property (nonatomic, strong) NSMutableArray<NSValue *> *gearCenters;
+          @property (nonatomic, assign) CGPoint playCenter;
+          @property (nonatomic, assign) CGPoint addVerCenter;
+          @property (nonatomic, assign) CGPoint jitCenter;
+          @property (nonatomic, assign) CGPoint accountCenter;
+          @property (nonatomic, strong) NSMutableArray<NSValue *> *leftNavCenters;
+          @property (nonatomic, strong) NSMutableArray<NSValue *> *topRightCenters;
+          - (void)scanAndSyncUnderlyingUI;
           @end
 
-          @implementation UIApplication (WitchLiveCrimsonSync)
+          @implementation WitchHybridBentoView
+
+          - (instancetype)initWithFrame:(CGRect)frame {
+              if (self = [super initWithFrame:frame]) {
+                  dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_NOW);
+                  self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                  self.backgroundColor = [UIColor clearColor];
+                  _versionCenters = [NSMutableArray array];
+                  _gearCenters = [NSMutableArray array];
+                  _leftNavCenters = [NSMutableArray array];
+                  _topRightCenters = [NSMutableArray array];
+
+                  Class cfgCls = NSClassFromString(@"WKWebViewConfiguration");
+                  Class webCls = NSClassFromString(@"WKWebView");
+                  if (cfgCls && webCls) {
+                      WKWebViewConfiguration *cfg = [[cfgCls alloc] init];
+                      [cfg.userContentController addScriptMessageHandler:self name:@"witchBridge"];
+                      _webView = [[webCls alloc] initWithFrame:self.bounds configuration:cfg];
+                      _webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                      _webView.opaque = NO;
+                      _webView.backgroundColor = [UIColor clearColor];
+                      _webView.scrollView.backgroundColor = [UIColor clearColor];
+                      _webView.scrollView.bounces = NO;
+                      if (@available(iOS 11.0, *)) {
+                          _webView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+                      }
+                      [self addSubview:_webView];
+
+                      NSData *d = [[NSData alloc] initWithBase64EncodedString:kWitchHybridB64 options:0];
+                      NSString *html = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+                      if (html) [_webView loadHTMLString:html baseURL:nil];
+                  }
+
+                  [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(scanAndSyncUnderlyingUI) userInfo:nil repeats:YES];
+              }
+              return self;
+          }
+
+          // เมื่อเปิดแท็บ Mod / Modpack / Shader หรือเมื่อมีหน้าต่างป๊อปอัปของแอปเด้งขึ้นมา ให้นิ้วกดทะลุผ่านไปใช้งานได้ 100%!
+          - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+              if (self.hidden || self.alpha < 0.05) return nil;
+              UIWindow *win = self.window;
+              if (win) {
+                  UIViewController *topVC = win.rootViewController;
+                  if (topVC.presentedViewController != nil) {
+                      // มีแผ่นป๊อปอัปตั้งค่า / เพิ่มเวอร์ชัน / ล็อกอิน เด้งอยู่ -> ให้กดป๊อปอัปได้เต็มที่!
+                      self.alpha = 0.15;
+                      return nil;
+                  } else if (self.alpha < 0.9) {
+                      self.alpha = 1.0;
+                  }
+              }
+              if (_passThroughActive && CGRectContainsPoint(_passThroughRect, point)) {
+                  return nil;
+              }
+              return [super hitTest:point withEvent:event];
+          }
+
+          - (void)collectVisibleTextsAndControls:(UIView *)v win:(UIWindow *)win outTexts:(NSMutableArray<NSDictionary *> *)outTexts outButtons:(NSMutableArray<NSDictionary *> *)outButtons {
+              if (!v || v == self || v.hidden || v.alpha < 0.05) return;
+              CGRect r = [v convertRect:v.bounds toView:win];
+
+              if ([v isKindOfClass:[UILabel class]]) {
+                  NSString *t = ((UILabel *)v).text;
+                  if (t.length > 0) {
+                      [outTexts addObject:@{@"text": t, @"rect": [NSValue valueWithCGRect:r], @"view": v}];
+                  }
+              }
+              if ([v isKindOfClass:[UIControl class]] || v.gestureRecognizers.count > 0) {
+                  if (r.size.width >= 20 && r.size.height >= 20 && r.size.width <= 420 && r.size.height <= 120) {
+                      [outButtons addObject:@{@"rect": [NSValue valueWithCGRect:r], @"view": v}];
+                  }
+              }
+              for (UIView *sub in v.subviews) {
+                  [self collectVisibleTextsAndControls:sub win:win outTexts:outTexts outButtons:outButtons];
+              }
+          }
+
+          - (void)scanAndSyncUnderlyingUI {
+              UIWindow *win = self.window;
+              if (!win || !_webView) return;
+
+              NSMutableArray<NSDictionary *> *texts = [NSMutableArray array];
+              NSMutableArray<NSDictionary *> *btns = [NSMutableArray array];
+              [self collectVisibleTextsAndControls:win win:win outTexts:texts outButtons:btns];
+
+              CGFloat W = win.bounds.size.width;
+              CGFloat H = win.bounds.size.height;
+
+              NSString *jitTxt = @"";
+              NSString *accName = @"";
+              NSMutableArray<NSDictionary *> *verItems = [NSMutableArray array];
+              [_versionCenters removeAllObjects];
+              [_gearCenters removeAllObjects];
+
+              // พิกัดมาตรฐานจากโครงสร้างจริงของ Witch Launcher ในคลิปของคุณ (แม่นยำ 100% แม้เป็น SwiftUI Canvas)
+              _playCenter    = CGPointMake(W - 130.0, H - 46.0);
+              _addVerCenter  = CGPointMake(W - 130.0, H - 96.0);
+              _accountCenter = CGPointMake(W - 130.0, 108.0);
+              _jitCenter     = CGPointMake(38.0, 22.0);
+
+              for (NSDictionary *item in texts) {
+                  NSString *t = [item[@"text"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                  CGRect r = [item[@"rect"] CGRectValue];
+                  if ([t hasPrefix:@"JIT"]) {
+                      jitTxt = t;
+                      _jitCenter = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+                  } else if (r.origin.x > W - 290 && r.origin.y > 70 && r.origin.y < 155 && ![t isEqualToString:@"รุ่นต่างๆ"]) {
+                      accName = t;
+                      _accountCenter = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+                  } else if ([t containsString:@"เพิ่มเวอร์ชัน"]) {
+                      _addVerCenter = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+                  } else if (r.origin.x > W - 290 && r.origin.y >= 175 && r.origin.y < H - 130) {
+                      if (![t isEqualToString:@"รุ่นต่างๆ"] && ![t isEqualToString:@"Fabric"] && ![t isEqualToString:@"Forge"] && ![t isEqualToString:@"NeoForge"] && ![t isEqualToString:@"Quilt"] && t.length >= 3) {
+                          NSString *ldr = ([t.lowercaseString containsString:@"fab"]) ? @"Fabric" : @"";
+                          [verItems addObject:@{@"name": t, @"loader": ldr, @"y": @(CGRectGetMidY(r))}];
+                      }
+                  }
+              }
+
+              [verItems sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+                  return [a[@"y"] compare:b[@"y"]];
+              }];
+
+              NSMutableArray *cleanVers = [NSMutableArray array];
+              for (NSDictionary *vi in verItems) {
+                  CGFloat vy = [vi[@"y"] doubleValue];
+                  [_versionCenters addObject:[NSValue valueWithCGPoint:CGPointMake(W - 195.0, vy)]];
+                  [_gearCenters addObject:[NSValue valueWithCGPoint:CGPointMake(W - 45.0, vy)]];
+                  [cleanVers addObject:@{@"name": vi[@"name"], @"loader": vi[@"loader"]}];
+              }
+
+              // Fallback อ่านจากโฟลเดอร์เกมถ้า SwiftUI ซ่อน Label
+              if (cleanVers.count == 0) {
+                  NSString *home = getenv("POJAV_HOME") ? [NSString stringWithUTF8String:getenv("POJAV_HOME")]
+                      : [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+                  for (NSString *sub in @[@"minecraft/versions", @".minecraft/versions"]) {
+                      NSArray *arr = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[home stringByAppendingPathComponent:sub] error:nil];
+                      CGFloat baseY = 205.0;
+                      for (NSString *vn in arr) {
+                          if ([vn hasPrefix:@"."]) continue;
+                          NSString *ldr = [vn.lowercaseString containsString:@"fabric"] ? @"Fabric" : @"";
+                          [cleanVers addObject:@{@"name": vn, @"loader": ldr}];
+                          [_versionCenters addObject:[NSValue valueWithCGPoint:CGPointMake(W - 195.0, baseY)]];
+                          [_gearCenters addObject:[NSValue valueWithCGPoint:CGPointMake(W - 45.0, baseY)]];
+                          baseY += 36.0;
+                      }
+                  }
+              }
+
+              // หาปุ่ม Play ล่างขวาสุดจากรายการปุ่มจริง
+              for (NSDictionary *b in btns) {
+                  CGRect r = [b[@"rect"] CGRectValue];
+                  if (r.origin.x > W - 280 && r.origin.y > H - 80 && r.size.width >= 100) {
+                      _playCenter = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+                  }
+              }
+
+              NSMutableDictionary *payload = [NSMutableDictionary dictionary];
+              if (accName.length > 0) payload[@"accountName"] = accName;
+              if (jitTxt.length > 0) payload[@"jitText"] = jitTxt;
+              if (cleanVers.count > 0) payload[@"versions"] = cleanVers;
+
+              NSData *jd = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+              NSString *jsObj = [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding] ?: @"{}";
+              NSString *js = [NSString stringWithFormat:@"window.syncNativeUI && window.syncNativeUI(%@);", jsObj];
+              [_webView evaluateJavaScript:js completionHandler:nil];
+          }
+
+          // จำลองการแตะไปยัง Control / SwiftUI Button ตัวจริงที่อยู่ข้างใต้พิกัดนั้นโดยตรง!
+          - (void)activateUnderlyingAtPoint:(CGPoint)pt {
+              UIWindow *win = self.window;
+              if (!win) return;
+
+              BOOL wasHidden = self.hidden;
+              self.hidden = YES;
+              UIView *target = [win hitTest:pt withEvent:nil];
+              self.hidden = wasHidden;
+
+              if (!target) return;
+
+              // 1. ถ้าเป็น UIControl (เช่น UIButton) สั่งรัน Action ทันที!
+              UIView *cur = target;
+              while (cur && cur != win) {
+                  if ([cur isKindOfClass:[UIControl class]]) {
+                      [(UIControl *)cur sendActionsForControlEvents:UIControlEventTouchUpInside];
+                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                          [self scanAndSyncUnderlyingUI];
+                      });
+                      return;
+                  }
+                  cur = cur.superview;
+              }
+
+              // 2. ถ้าเป็น SwiftUI Hosting View / GestureRecognizer สั่งยิง Gesture Action หรือ Accessibility Activate ซึ่งรองรับปุ่ม SwiftUI 100%!
+              cur = target;
+              while (cur && cur != win) {
+                  if ([cur accessibilityActivate]) {
+                      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                          [self scanAndSyncUnderlyingUI];
+                      });
+                      return;
+                  }
+                  for (UIGestureRecognizer *gr in cur.gestureRecognizers) {
+                      if ([gr isKindOfClass:[UITapGestureRecognizer class]] && gr.isEnabled) {
+                          gr.state = UIGestureRecognizerStateEnded;
+                      }
+                  }
+                  cur = cur.superview;
+              }
+          }
+
+          - (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message {
+              NSDictionary *body = [message.body isKindOfClass:[NSDictionary class]] ? message.body : @{};
+              NSString *action = body[@"action"] ?: @"";
+              id payload = body[@"payload"];
+
+              UIWindow *win = self.window;
+              CGFloat W = win ? win.bounds.size.width : 1180.0;
+
+              if ([action isEqualToString:@"ready"]) {
+                  [self scanAndSyncUnderlyingUI];
+              } else if ([action isEqualToString:@"setHoleRect"] && [payload isKindOfClass:[NSDictionary class]]) {
+                  _passThroughActive = [payload[@"active"] boolValue];
+                  _passThroughRect = CGRectMake([payload[@"x"] doubleValue], [payload[@"y"] doubleValue], [payload[@"w"] doubleValue], [payload[@"h"] doubleValue]);
+              } else if ([action isEqualToString:@"tapPlay"]) {
+                  [self activateUnderlyingAtPoint:_playCenter];
+              } else if ([action isEqualToString:@"tapAddVersion"]) {
+                  [self activateUnderlyingAtPoint:_addVerCenter];
+              } else if ([action isEqualToString:@"tapJIT"]) {
+                  [self activateUnderlyingAtPoint:_jitCenter];
+              } else if ([action isEqualToString:@"tapAccount"]) {
+                  [self activateUnderlyingAtPoint:_accountCenter];
+              } else if ([action isEqualToString:@"tapVersionRow"]) {
+                  NSInteger idx = [payload integerValue];
+                  if (idx >= 0 && idx < _versionCenters.count) {
+                      [self activateUnderlyingAtPoint:[_versionCenters[idx] CGPointValue]];
+                  }
+              } else if ([action isEqualToString:@"tapVersionGear"]) {
+                  NSInteger idx = [payload integerValue];
+                  if (idx >= 0 && idx < _gearCenters.count) {
+                      [self activateUnderlyingAtPoint:[_gearCenters[idx] CGPointValue]];
+                  }
+              } else if ([action isEqualToString:@"tapLeftNav"]) {
+                  NSInteger idx = [payload integerValue];
+                  // พิกัดปุ่มซ้าย 6 หมวดหมู่ของ Witch Launcher (Game, Mod, Modpack, Shader, Resource, Maps)
+                  CGFloat navYs[6] = {102.0, 174.0, 246.0, 318.0, 390.0, 462.0};
+                  if (idx >= 0 && idx < 6) {
+                      [self activateUnderlyingAtPoint:CGPointMake(26.0, navYs[idx])];
+                  }
+              } else if ([action isEqualToString:@"tapTopRight"]) {
+                  NSInteger idx = [payload integerValue];
+                  // 3 ไอคอนมุมขวาบน (ดาวน์โหลด, โฟลเดอร์, ตั้งค่า)
+                  CGFloat xs[3] = {W - 96.0, W - 60.0, W - 24.0};
+                  if (idx >= 0 && idx < 3) {
+                      [self activateUnderlyingAtPoint:CGPointMake(xs[idx], 22.0)];
+                  }
+              }
+          }
+
+          @end
+
+          @interface UIViewController (WitchHybridBentoMount)
+          - (void)wh_viewDidAppear:(BOOL)animated;
+          @end
+
+          @implementation UIViewController (WitchHybridBentoMount)
 
           + (void)load {
               static dispatch_once_t onceToken;
               dispatch_once(&onceToken, ^{
-                  Method m1 = class_getInstanceMethod(self, @selector(sendEvent:));
-                  Method m2 = class_getInstanceMethod(self, @selector(wc_sendEvent:));
-                  if (m1 && m2) method_exchangeImplementations(m1, m2);
-
-                  dispatch_async(dispatch_get_main_queue(), ^{
-                      [UIView appearance].tintColor = WC_RED_500;
-                      [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(NSTimer * _Nonnull timer) {
-                          for (UIWindow *win in UIApplication.sharedApplication.windows) {
-                              if (win.isHidden) continue;
-                              wc_installAmbientGlowIfNeeded(win);
-                              if (!wc_isGameActiveInWindow(win)) {
-                                  win.tintColor = WC_RED_500;
-                                  [CATransaction begin];
-                                  [CATransaction setDisableActions:YES];
-                                  wc_styleLayerTree(win.layer, win.bounds.size, 0);
-                                  [CATransaction commit];
-                              }
-                          }
-                      }];
-                  });
+                  wh_swizzle(self, @selector(viewDidAppear:), @selector(wh_viewDidAppear:));
               });
           }
 
-          - (void)wc_sendEvent:(UIEvent *)event {
-              if (event.type == UIEventTypeTouches) {
-                  UITouch *touch = [event.allTouches anyObject];
-                  if (touch && touch.phase == UITouchPhaseBegan && touch.window && !wc_isGameActiveInWindow(touch.window)) {
-                      UIView *hit = touch.view;
-                      // หาการ์ดหรือปุ่มที่นิ้วแตะจริง แล้วเล่นแอนิเมชัน Spring Pop + Crimson Sheen ทันทีโดยไม่ขวางการทำงานจริง!
-                      UIView *animTarget = hit;
-                      while (animTarget && animTarget.superview &&
-                             (animTarget.bounds.size.width < 36 || animTarget.bounds.size.height < 28)) {
-                          animTarget = animTarget.superview;
-                      }
-                      if (animTarget && animTarget.bounds.size.width <= touch.window.bounds.size.width * 0.88) {
-                          wc_playSpringPopOnView(animTarget);
-                          wc_playCrimsonSheenOnView(animTarget);
-                      }
-                      // ถ้าแตะปุ่มแท็บหมวดหมู่ฝั่งซ้ายมือ (x < 120) ให้เล่นแอนิเมชันเลื่อนเข้า + แสงวิ่งที่กล่องเนื้อหาตรงกลางด้วย!
-                      CGPoint pt = [touch locationInView:touch.window];
-                      if (pt.x < 115 && pt.y > 70) {
-                          dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                              UIView *rootV = touch.window.rootViewController.view;
-                              for (UIView *sub in rootV.subviews) {
-                                  if (sub.tag == 936950) continue;
-                                  sub.transform = CGAffineTransformMakeTranslation(0, 10);
-                                  [UIView animateWithDuration:0.34
-                                                        delay:0
-                                       usingSpringWithDamping:0.82
-                                        initialSpringVelocity:0.5
-                                                      options:UIViewAnimationOptionAllowUserInteraction
-                                                   animations:^{
-                                      sub.transform = CGAffineTransformIdentity;
-                                  } completion:nil];
-                                  wc_playCrimsonSheenOnView(sub);
-                              }
-                          });
-                      }
-                  }
+          - (void)wh_viewDidAppear:(BOOL)animated {
+              [self wh_viewDidAppear:animated];
+              NSString *cls = NSStringFromClass([self class]);
+              UIWindow *win = self.view.window;
+              if (!win) return;
+
+              // ถ้าเข้าตัวเกมจริง (SurfaceViewController) ซ่อนหน้า UI ทันทีเพื่อเล่นเกมเต็มจอ 120Hz!
+              if ([cls containsString:@"Surface"]) {
+                  [win viewWithTag:936977].hidden = YES;
+                  return;
               }
-              [self wc_sendEvent:event];
+              if (self.parentViewController != nil) return;
+              if ([cls hasPrefix:@"UI"] || [cls hasPrefix:@"_UI"] || [cls hasPrefix:@"SF"] || [cls hasPrefix:@"AS"] || [cls hasPrefix:@"DOC"]) return;
+
+              WitchHybridBentoView *hv = (WitchHybridBentoView *)[win viewWithTag:936977];
+              if (!hv) {
+                  hv = [[WitchHybridBentoView alloc] initWithFrame:win.bounds];
+                  hv.tag = 936977;
+                  [win addSubview:hv];
+              } else {
+                  hv.hidden = NO;
+                  [win bringSubviewToFront:hv];
+                  [hv scanAndSyncUnderlyingUI];
+              }
           }
 
           @end
-          '''
+          '''.replace("__B64_HTML__", b64_html)
 
           candidates = []
           preferred = [
@@ -836,10 +1478,10 @@ jobs:
           candidates.sort(key=lambda x: x[0])
           if candidates:
               _, target_p, target_src = candidates[0]
-              if "WITCH_LIVE_CRIMSON_BENTO_SYNC" not in target_src:
+              if "WITCH_HYBRID_BENTO_SYNC_V3" not in target_src:
                   with open(target_p, "w", encoding="utf-8") as f:
-                      f.write(target_src + "\n" + native_sync_theme)
-                  print("Injected Live Crimson Bento Sync Engine into:", target_p)
+                      f.write(target_src + "\n" + objc_code)
+                  print("Injected Hybrid Bento Sync V3 into:", target_p)
           PY_EOF
 
       - name: 6. เตรียมตัวซ่อมไฟล์ StikJIT.swiftinterface อัตโนมัติ
@@ -917,7 +1559,7 @@ jobs:
       - name: 8. อัปโหลดไฟล์ .ipa เก็บไว้ใน Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Witch-Red-LiveSync-${{ inputs.cpu_target }}-IPA
+          name: Witch-Red-HybridBento-${{ inputs.cpu_target }}-IPA
           path: artifacts/*.ipa
           if-no-files-found: error
 
@@ -926,10 +1568,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ultra-v${{ github.run_number }}
-          name: "${{ inputs.app_name }} Live Crimson Sync+FG+HotbarFix #${{ github.run_number }} (${{ inputs.cpu_target }})"
+          name: "${{ inputs.app_name }} Hybrid Bento V3+FG+HotbarFix #${{ github.run_number }} (${{ inputs.cpu_target }})"
           body: |
             - **App Display Name:** `${{ inputs.app_name }}`
-            - **UI & Animation Engine:** `100% Native Synced Crimson Bento (Direct SwiftUI/CALayer Styler + Spring & Sheen)`
+            - **UI & Animation Engine:** `Hybrid Bento V3 (100% index.html Visuals + Direct SwiftUI HitTest/Accessibility Sync + Live Modrinth Viewport)`
             - **CPU Target:** `${{ inputs.cpu_target }}` (ARMv8.3+ Hardware Atomics)
             - **Frame Pacing Mode:** `${{ inputs.frame_pacing }}`
             - **MobileGlues + SPIRV-Cross + FrameGen Engine:** `Release -O3 + LoopUnroll`
