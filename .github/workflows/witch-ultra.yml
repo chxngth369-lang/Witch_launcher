@@ -1,10 +1,10 @@
-name: Witch Ultra Performance Builder
+name: Witch Clean Builder (Hotbar Fix Only)
 
 on:
   workflow_dispatch:
     inputs:
       runner_os:
-        description: 'เลือกเครื่องบิลด์ (แนะนำ macos-15-intel หรือ macos-14)'
+        description: 'เลือกเครื่องบิลด์'
         required: true
         default: 'macos-15-intel'
         type: choice
@@ -12,38 +12,6 @@ on:
           - 'macos-15-intel'
           - 'macos-14'
           - 'macos-latest'
-          - 'xcode-27'
-      app_name:
-        description: 'ชื่อแอปบนหน้าโฮม iPad/iPhone'
-        required: true
-        default: 'Witch Red'
-        type: choice
-        options:
-          - 'Witch Red'
-          - 'Starshow'
-          - 'Witch Ultra'
-          - 'Witch'
-      cpu_target:
-        description: 'เลือกรุ่นชิปเพื่อจูนคำสั่ง CPU'
-        required: true
-        default: 'apple-a16'
-        type: choice
-        options:
-          - 'generic-arm64'
-          - 'apple-a14'
-          - 'apple-a15'
-          - 'apple-a16'
-          - 'apple-a17'
-      frame_pacing:
-        description: 'โหมดส่งเฟรมสำหรับ Frame Gen'
-        required: true
-        default: 'unlocked-120hz'
-        type: choice
-        options:
-          - 'unlocked-120hz'
-          - 'none'
-          - '80'
-          - '60'
       trollstore:
         description: 'สร้างไฟล์สำหรับ TrollStore (ห้ามติ๊กถ้าลงผ่าน SideStore / AltStore / ESign)'
         required: false
@@ -59,21 +27,18 @@ permissions:
   contents: write
 
 jobs:
-  build-ultra-ipa:
+  build-clean-ipa:
     runs-on: ${{ inputs.runner_os }}
     env:
-      INPUT_APP_NAME: ${{ inputs.app_name }}
-      INPUT_CPU: ${{ inputs.cpu_target }}
-      INPUT_PACING: ${{ inputs.frame_pacing }}
       INPUT_TROLLSTORE: ${{ inputs.trollstore }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
-      - name: 1. ดึงซอร์สโค้ดหลัก Witch Launcher
+      - name: 1. Checkout Source & Submodules
         uses: actions/checkout@v4
         with:
           submodules: false
 
-      - name: 1.1 ซิงก์ Submodules ครบทุกชั้น
+      - name: 1.1 Sync Submodules
         run: |
           git submodule sync --recursive
           git submodule update --init --depth 1 -j 4 || git submodule update --init || true
@@ -92,16 +57,14 @@ jobs:
             done
           fi
 
-      - name: 2. ติดตั้ง JDK 8 (Zulu)
+      - name: 2. Setup JDK 8 (Zulu)
         uses: actions/setup-java@v5
         with:
           distribution: 'zulu'
           java-version: '8'
 
-      - name: 2.1 ลงทะเบียนพาธ JDK 8 เข้าระบบ macOS
+      - name: 2.1 Register System JDK 8 & Build Tools
         run: |
-          xcodebuild -version
-          swift --version
           sudo mkdir -p /Library/Java/JavaVirtualMachines/zulu-8.jdk/Contents/Home
           if [ -f "$(dirname "$JAVA_HOME")/Info.plist" ]; then
             sudo rm -rf /Library/Java/JavaVirtualMachines/zulu-8.jdk
@@ -112,10 +75,6 @@ jobs:
           JDK8_PATH=$(/usr/libexec/java_home -v 1.8 2>/dev/null || echo "$JAVA_HOME")
           echo "JAVA_HOME=$JDK8_PATH" >> "$GITHUB_ENV"
           echo "$JDK8_PATH/bin" >> "$GITHUB_PATH"
-          javac -version
-
-      - name: 3. ติดตั้งเครื่องมือคอมไพล์ (รองรับทั้ง Mac Intel & M1)
-        run: |
           command -v cmake >/dev/null 2>&1 || brew install cmake
           command -v ninja >/dev/null 2>&1 || brew install ninja
           command -v wget >/dev/null 2>&1 || brew install wget
@@ -128,94 +87,52 @@ jobs:
             sudo ln -sfn /usr/local/lib /opt/homebrew/lib
           fi
 
-      - name: 4. จูนชิป A16 (-O3 + LoopUnroll + 120Hz) และตั้งค่า SDK Compatibility
+      - name: 3. Xcode Runner SDK Compatibility (No App Mod)
         run: |
-          CPU_FLAG=""
-          if [ "$INPUT_CPU" != "generic-arm64" ] && xcrun --sdk iphoneos clang -arch arm64 -mcpu="$INPUT_CPU" -x c -c /dev/null -o /dev/null 2>/dev/null; then
-            CPU_FLAG="-mcpu=$INPUT_CPU"
-          fi
-          cat << EOF > /tmp/ultra_opt.cmake
-          if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-            set(CMAKE_BUILD_TYPE Release CACHE STRING "Optimized Release" FORCE)
-          endif()
-          add_compile_options(
-            \$<\$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-O3>
-            \$<\$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-DNDEBUG>
-            \$<\$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-fno-math-errno>
-            \$<\$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-funroll-loops>
-          )
-          if(CMAKE_OSX_SYSROOT MATCHES "iPhoneOS" OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
-            if(NOT "$CPU_FLAG" STREQUAL "")
-              add_compile_options(\$<\$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:$CPU_FLAG>)
-            endif()
-          endif()
-          EOF
-
-          mkdir -p /tmp/xcwrap
-          REAL_CMAKE=$(command -v cmake)
-          cat << EOF > /tmp/xcwrap/cmake
-          #!/bin/bash
-          if [ \$# -eq 0 ]; then exec "$REAL_CMAKE"; fi
-          for arg in "\$@"; do
-            case "\$arg" in
-              --build|--install|--version|--help|-E|-P|--find-package) exec "$REAL_CMAKE" "\$@" ;;
-            esac
-          done
-          exec "$REAL_CMAKE" "-DCMAKE_PROJECT_INCLUDE=/tmp/ultra_opt.cmake" "\$@"
-          EOF
-          chmod +x /tmp/xcwrap/cmake
-
           python3 - << 'EOF'
-          import os, re
-          cpu = os.environ.get("INPUT_CPU", "generic-arm64").strip()
-          pacing = os.environ.get("INPUT_PACING", "unlocked-120hz").strip()
-          aud_path = "Natives/audio_capture_bridge.m"
-          if os.path.isfile(aud_path):
-              with open(aud_path, "r", encoding="utf-8", errors="ignore") as f: acode = f.read()
-              if "AVAudioSessionCategoryOptionAllowBluetoothHFP" in acode and "WITCH_BT_COMPAT" not in acode:
-                  acode = "// WITCH_BT_COMPAT\n#import <AVFoundation/AVFoundation.h>\n#define WITCH_BT_OPT ((AVAudioSessionCategoryOptions)0x4)\n" + acode.replace("AVAudioSessionCategoryOptionAllowBluetoothHFP", "WITCH_BT_OPT")
-                  with open(aud_path, "w", encoding="utf-8") as f: f.write(acode)
-          if cpu != "generic-arm64":
-              for root, _, files in os.walk("."):
-                  if ".git" in root or "depends" in root: continue
-                  for fn in files:
-                      if fn == "Makefile" or fn.endswith((".mk", ".sh")):
-                          p = os.path.join(root, fn)
-                          with open(p, "r", encoding="utf-8", errors="ignore") as f: txt = f.read()
-                          if "ARMv8.3 atomics" in txt:
-                              new_txt = re.sub(r"(ARMv8\.3 atomics[\s\S]{0,250}?)\bexit\s+1\b", r"\1true", txt)
-                              if new_txt != txt:
-                                  with open(p, "w", encoding="utf-8") as f: f.write(new_txt)
-          if os.path.isdir("Natives"):
-              for root, _, files in os.walk("Natives"):
-                  if "external" in root or "build" in root: continue
-                  for fn in files:
-                      p = os.path.join(root, fn)
-                      if fn == "project.pbxproj":
-                          with open(p, "r", encoding="utf-8", errors="ignore") as f: pbx = f.read()
-                          new_pbx = pbx.replace("GCC_OPTIMIZATION_LEVEL = s;", "GCC_OPTIMIZATION_LEVEL = 3;")
-                          if new_pbx != pbx:
-                              with open(p, "w", encoding="utf-8") as f: f.write(new_pbx)
-                      elif fn.endswith("Info.plist"):
-                          with open(p, "r", encoding="utf-8", errors="ignore") as f: plist = f.read()
-                          if "CADisableMinimumFrameDurationOnPhone" not in plist and "</dict>" in plist:
-                              new_plist = re.sub(r"(\s*</dict>\s*</plist>)", r"\n\t<key>CADisableMinimumFrameDurationOnPhone</key>\n\t<true/>\1", plist, count=1)
-                              if new_plist != plist:
-                                  with open(p, "w", encoding="utf-8") as f: f.write(new_plist)
-                      elif fn.endswith((".m", ".mm")):
-                          with open(p, "r", encoding="utf-8", errors="ignore") as f: code = f.read()
-                          orig = code
-                          if "CAMetalLayer" in code and "presentsWithTransaction" not in code:
-                              code = re.sub(r"(\b([A-Za-z0-9_.\->]*[Ll]ayer[A-Za-z0-9_]*)\.pixelFormat\s*=\s*[^;]+;)", r"\1\n    \2.presentsWithTransaction = NO;", code, count=1)
-                          if pacing != "none" and "CADisplayLink" in code and "preferredFrameRateRange" not in code:
-                              range_expr = "CAFrameRateRangeMake(60, 120, 120)" if pacing == "unlocked-120hz" else f"CAFrameRateRangeMake({pacing}, {pacing}, {pacing})"
-                              code, n = re.subn(r"(\b([A-Za-z0-9_.\->]+)\s*=\s*\[CADisplayLink\s+displayLinkWithTarget:[^;]+;)", rf"\1\n    if (@available(iOS 15.0, *)) {{ \2.preferredFrameRateRange = {range_expr}; }}", code, count=1)
-                              if n > 0 and "QuartzCore.h" not in code: code = "#import <QuartzCore/QuartzCore.h>\n" + code
-                          if code != orig:
-                              with open(p, "w", encoding="utf-8") as f: f.write(code)
+          import os
+          aud = "Natives/audio_capture_bridge.m"
+          if os.path.isfile(aud):
+              with open(aud, "r", encoding="utf-8", errors="ignore") as f: c = f.read()
+              if "AVAudioSessionCategoryOptionAllowBluetoothHFP" in c and "WITCH_BT_COMPAT" not in c:
+                  c = "// WITCH_BT_COMPAT\n#import <AVFoundation/AVFoundation.h>\n#define WITCH_BT_OPT ((AVAudioSessionCategoryOptions)0x4)\n" + c.replace("AVAudioSessionCategoryOptionAllowBluetoothHFP", "WITCH_BT_OPT")
+                  with open(aud, "w", encoding="utf-8") as f: f.write(c)
           EOF
+          cat << 'EOF' > /tmp/fix_stikjit.py
+          import os, re
+          ws = os.environ.get("GITHUB_WORKSPACE", ".")
+          for root, _, files in os.walk(ws):
+              if ".git" in root or "StikJIT" not in root: continue
+              for fn in files:
+                  if not fn.endswith(".swiftinterface"): continue
+                  p = os.path.join(root, fn)
+                  try:
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f: lines = f.readlines()
+                  except Exception: continue
+                  if any("PATCHED_STIKJIT_SHADOWING" in l for l in lines): continue
+                  new_lines, changed = [], False
+                  for line in lines:
+                      if line.lstrip().startswith("//"): new_lines.append(line)
+                      else:
+                          nl = re.sub(r"(?<![.\w])StikJIT\.", "", line)
+                          if nl != line: changed = True
+                          new_lines.append(nl)
+                  if changed:
+                      new_lines.append("\n// PATCHED_STIKJIT_SHADOWING\n")
+                      with open(p, "w", encoding="utf-8") as f: f.writelines(new_lines)
+          EOF
+          python3 /tmp/fix_stikjit.py
+          mkdir -p /tmp/xcwrap
+          REAL_XC=$(xcrun --find xcodebuild)
+          cat << EOF > /tmp/xcwrap/xcodebuild
+          #!/bin/bash
+          python3 /tmp/fix_stikjit.py >/dev/null 2>&1 || true
+          exec "$REAL_XC" "\$@"
+          EOF
+          chmod +x /tmp/xcwrap/xcodebuild
+          echo "/tmp/xcwrap" >> "$GITHUB_PATH"
 
-      - name: 5. แพตช์ซ่อมบั๊กกดช่อง Hotbar 1-9 (FSR-Aware)
+      - name: 4. Patch Hotbar 1-9 Touch Fix Only
         run: |
           cat << 'EOF' > /tmp/patch_hotbar.py
           import os, re
@@ -258,7 +175,6 @@ jobs:
           // WITCH_FSR_HOTBAR_PATCH
           #import <UIKit/UIKit.h>
           #import <QuartzCore/QuartzCore.h>
-          #include <sys/stat.h>
           static double g_witchLastTouchU = -1.0, g_witchLastTouchV = -1.0, g_witchLastTouchTime = 0.0;
           void witch_setLastTouchNorm(double u, double v) {{
               if (u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0) {{
@@ -271,10 +187,18 @@ jobs:
               if (now - s_lastCheck < 2.0) return s_cachedScale;
               s_lastCheck = now;
               @autoreleasepool {{
+                  NSMutableArray<NSString *> *paths = [NSMutableArray array];
+                  const char *gdir = getenv("POJAV_GAME_DIR");
+                  if (gdir && gdir[0]) [paths addObject:[[NSString stringWithUTF8String:gdir] stringByAppendingPathComponent:@"options.txt"]];
                   const char *home = getenv("POJAV_HOME");
                   NSString *baseDir = (home && home[0]) ? [NSString stringWithUTF8String:home] : [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-                  for (NSString *sub in @[@"minecraft/options.txt", @".minecraft/options.txt"]) {{
-                      NSString *content = [NSString stringWithContentsOfFile:[baseDir stringByAppendingPathComponent:sub] encoding:NSUTF8StringEncoding error:nil];
+                  if (baseDir) {{
+                      [paths addObject:[baseDir stringByAppendingPathComponent:@"options.txt"]];
+                      [paths addObject:[baseDir stringByAppendingPathComponent:@"minecraft/options.txt"]];
+                      [paths addObject:[baseDir stringByAppendingPathComponent:@".minecraft/options.txt"]];
+                  }}
+                  for (NSString *cand in paths) {{
+                      NSString *content = [NSString stringWithContentsOfFile:cand encoding:NSUTF8StringEncoding error:nil];
                       if (content) {{
                           for (NSString *line in [content componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {{
                               if ([line hasPrefix:@"guiScale:"]) {{
@@ -283,6 +207,7 @@ jobs:
                                   break;
                               }}
                           }}
+                          break;
                       }}
                   }}
               }}
@@ -332,784 +257,26 @@ jobs:
           EOF
           python3 /tmp/patch_hotbar.py
 
-      - name: 5.5 ฝัง Pure Red Bento V6 (ตัด UI เก่าถาวร + Modal ตั้งค่า/เพิ่มเวอร์ชัน/บัญชีในตัวครบ 100%)
-        run: |
-          cat << 'HTML_EOF' > /tmp/witch_red_bento_v6.html
-          <!doctype html>
-          <html lang="th">
-          <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-          <style>
-          :root{--bg:#090506;--b-sub:rgba(255,255,255,.08);--b-red:rgba(239,35,60,.32);--b-glow:rgba(251,75,100,.62);--ink:#faf5f6;--ink2:#d0c2c5;--muted:#937f84;--r4:#fb4b64;--r5:#ef233c;--r6:#d90429;--r7:#9e051e;--rsoft:rgba(239,35,60,.14);--sh:0 14px 34px rgba(0,0,0,.48),inset 0 1px 0 rgba(255,255,255,.05);--tile:0 8px 20px rgba(0,0,0,.34)}
-          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
-          input,select{user-select:text;-webkit-user-select:text;font:inherit;color:inherit}[hidden]{display:none!important}
-          html,body{margin:0;padding:0;height:100%;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Thonburi",sans-serif;color:var(--ink);background:radial-gradient(circle at 12% 6%,rgba(217,4,41,.18),transparent 40%),radial-gradient(circle at 88% 12%,rgba(239,35,60,.10),transparent 34%),radial-gradient(circle at 82% 92%,rgba(158,5,30,.16),transparent 42%),var(--bg)}
-          button{font:inherit;color:inherit}
-          .shell{display:flex;flex-direction:column;gap:14px;height:100vh;width:100vw;padding:max(14px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left))}
-          .topbar{display:flex;align-items:center;justify-content:space-between;gap:14px}
-          .row-g{display:flex;align-items:center;gap:10px}
-          .brand{display:flex;align-items:center;gap:12px;padding:8px 18px 8px 10px;border-radius:20px;background:linear-gradient(145deg,rgba(32,18,23,.96),rgba(20,12,15,.98));border:1px solid var(--b-red);box-shadow:var(--tile)}
-          .logo{width:40px;height:40px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#ef233c,#6b0416);border:1px solid var(--b-glow);box-shadow:0 0 14px rgba(239,35,60,.35);font-weight:800;font-size:20px}
-          .brand h1{margin:0;font-size:18px;font-weight:700}
-          .chip{padding:3px 10px;border-radius:999px;background:var(--rsoft);border:1px solid var(--b-red);color:var(--r4);font-size:12px;font-weight:600}
-          .jit{display:inline-flex;align-items:center;gap:9px;height:46px;padding:0 18px;border-radius:20px;background:rgba(24,15,18,.94);border:1px solid var(--b-sub);box-shadow:var(--tile);color:var(--ink2);font-size:13px;font-weight:600;cursor:pointer}
-          .jdot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
-          .jit.on{border-color:var(--b-glow);background:linear-gradient(135deg,rgba(239,35,60,.22),rgba(28,16,20,.96));color:#ffd6dc}
-          .jit.on .jdot{background:var(--r4);box-shadow:0 0 10px var(--r5)}
-          .ibtn{display:inline-flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:20px;background:rgba(24,15,18,.94);border:1px solid var(--b-sub);box-shadow:var(--tile);color:var(--ink2);cursor:pointer;transition:.15s}
-          .ibtn:active{transform:scale(.92);border-color:var(--b-glow)}
-          .ibtn svg{width:20px;height:20px;stroke-width:1.85}
-          .ws{display:grid;grid-template-columns:104px minmax(0,1fr) 292px;gap:16px;flex:1;min-height:0;align-items:stretch}
-          .rail{display:flex;flex-direction:column;gap:10px}
-          .nav{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:100%;flex:1;padding:10px 8px;border-radius:20px;background:rgba(24,15,18,.92);border:1px solid var(--b-sub);box-shadow:var(--tile);color:var(--muted);font-size:12px;font-weight:600;cursor:pointer;transition:.18s}
-          .nav svg{width:22px;height:22px;stroke-width:1.8;transition:.18s}
-          .nav.act{color:var(--ink);background:linear-gradient(155deg,rgba(239,35,60,.28),rgba(28,16,20,.98));border-color:var(--b-glow);box-shadow:0 10px 24px rgba(217,4,41,.24)}
-          .nav.act svg{color:var(--r4);transform:scale(1.06)}
-          .stage{min-width:0;min-height:0;display:flex;flex-direction:column}
-          .bento{display:flex;flex-direction:column;gap:14px;flex:1;overflow-y:auto;padding-right:4px}
-          .banner{position:relative;padding:16px 22px;border-radius:20px;overflow:hidden;flex-shrink:0;background:radial-gradient(circle at 0% 50%,rgba(239,35,60,.22),transparent 55%),linear-gradient(160deg,rgba(31,18,22,.96),rgba(20,12,15,.98));border:1px solid var(--b-red);box-shadow:var(--tile)}
-          .banner h2{display:flex;align-items:center;gap:12px;margin:0;font-size:19px;font-weight:700}
-          .banner h2::before{content:"";width:5px;height:22px;border-radius:4px;background:var(--r5);box-shadow:0 0 12px var(--r5)}
-          .ngrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-          .ncard{background:linear-gradient(165deg,rgba(28,17,21,.95),rgba(18,11,14,.98));border:1px solid var(--b-sub);border-radius:24px;box-shadow:var(--sh);padding:20px}
-          .nfull{grid-column:1/-1;border-color:rgba(239,35,60,.24)}
-          .stitle{display:inline-flex;align-items:center;gap:8px;margin:0 0 12px;padding:4px 12px;border-radius:999px;background:rgba(239,35,60,.11);border:1px solid rgba(239,35,60,.24);font-size:13.5px;font-weight:700;color:#ffd4db}
-          .sdot{width:7px;height:7px;border-radius:50%;background:var(--r5);box-shadow:0 0 8px var(--r5)}
-          .clist{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px 18px}
-          .clist.one{grid-template-columns:1fr}
-          .clist li{position:relative;padding-left:16px;font-size:13.5px;color:var(--ink2)}
-          .clist li::before{content:"";position:absolute;left:0;top:7px;width:6px;height:6px;border-radius:50%;background:var(--r4)}
-          .tag{display:inline-block;padding:1px 7px;margin-left:4px;border-radius:6px;font-size:11px;font-weight:600;background:var(--rsoft);color:var(--r4);border:1px solid rgba(239,35,60,.25)}
-          .scard{position:relative;flex:1;min-height:0;background:linear-gradient(165deg,rgba(31,18,22,.96),rgba(18,11,14,.99));border:1px solid var(--b-red);border-radius:24px;box-shadow:var(--sh);overflow:hidden;display:flex;flex-direction:column;padding:18px 20px;gap:14px}
-          .stop{display:flex;align-items:center;gap:12px;flex-shrink:0}
-          .stop h2{margin:0;font-size:18px;font-weight:700;min-width:90px}
-          .sinp{flex:1;height:40px;padding:0 14px;border-radius:12px;background:rgba(10,6,8,.85);border:1px solid var(--b-red);color:var(--ink);font-size:13.5px;outline:none}
-          .sbtn{height:40px;padding:0 16px;border-radius:12px;background:var(--r5);border:1px solid var(--r4);color:#fff;font-size:13px;font-weight:700;cursor:pointer}
-          .slist{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding-right:4px}
-          .srow{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:16px;background:rgba(15,9,11,.78);border:1px solid var(--b-sub)}
-          .sico{width:44px;height:44px;border-radius:10px;background:var(--rsoft);object-fit:cover;flex-shrink:0}
-          .smeta{flex:1;min-width:0}
-          .sttl{font-size:14px;font-weight:700;margin:0 0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-          .sdsc{font-size:12px;color:var(--muted);margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-          .bdl{padding:8px 14px;border-radius:10px;border:1px solid var(--b-glow);background:linear-gradient(135deg,rgba(239,35,60,.25),rgba(158,5,30,.45));color:#ffd6dc;font-size:12.5px;font-weight:700;cursor:pointer;flex-shrink:0}
-          .bdl.ok{background:rgba(16,185,129,.22);border-color:#34d399;color:#a7f3d0}
-          .rpanel{display:flex;flex-direction:column;gap:12px;min-width:0}
-          .acard{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:24px;background:linear-gradient(145deg,rgba(239,35,60,.16),rgba(24,15,18,.98));border:1px solid var(--b-red);box-shadow:var(--sh);cursor:pointer;transition:.15s}
-          .acard:active{transform:scale(.97)}
-          .ava{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,var(--r4),var(--r7));box-shadow:0 6px 16px rgba(217,4,41,.34);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px}
-          .aname{font-size:15px;font-weight:700;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-          .cbtn{width:36px;height:36px;border-radius:14px;background:rgba(255,255,255,.06);border:1px solid var(--b-sub);display:flex;align-items:center;justify-content:center}
-          .visl{display:flex;flex-direction:column;gap:10px;padding:15px;flex:1;min-height:0;border-radius:24px;background:linear-gradient(165deg,rgba(28,17,21,.96),rgba(18,11,14,.99));border:1px solid var(--b-sub);box-shadow:var(--sh)}
-          .vlbl{font-size:13px;font-weight:700;color:var(--ink2)}
-          .vlist{display:flex;flex-direction:column;gap:8px;flex:1;overflow-y:auto}
-          .vitem{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-radius:14px;background:rgba(13,8,10,.72);border:1px solid var(--b-sub);cursor:pointer}
-          .vitem.sel{background:linear-gradient(90deg,rgba(239,35,60,.24),rgba(34,21,25,.96));border-color:var(--b-glow)}
-          .vinfo{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
-          .vico{width:24px;height:24px;border-radius:7px;background:var(--rsoft);color:var(--r4);display:flex;align-items:center;justify-content:center;font-size:12px}
-          .vname{font-size:13.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-          .lbadge{padding:2px 7px;border-radius:6px;background:var(--rsoft);border:1px solid var(--b-red);color:#ffd6dc;font-size:11px;font-weight:600}
-          .mgear{width:28px;height:28px;border-radius:50%;border:none;background:rgba(255,255,255,.09);color:var(--ink2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
-          .badd{width:100%;padding:11px;border-radius:14px;background:rgba(255,255,255,.05);border:1px dashed var(--b-glow);color:var(--ink);font-size:13.5px;font-weight:600;cursor:pointer}
-          .lisl{padding:13px;border-radius:24px;background:radial-gradient(circle at 50% 0%,rgba(239,35,60,.26),transparent 70%),linear-gradient(165deg,rgba(32,18,22,.98),rgba(19,11,14,.99));border:1px solid var(--b-red);box-shadow:var(--sh)}
-          .bplay{width:100%;height:56px;border-radius:20px;border:1px solid rgba(255,145,160,.45);background:linear-gradient(135deg,var(--r4),var(--r5) 48%,var(--r6));color:#fff;display:flex;align-items:center;justify-content:center;gap:8px;font-size:15px;font-weight:700;cursor:pointer;box-shadow:0 10px 28px rgba(217,4,41,.45),inset 0 1px 0 rgba(255,255,255,.3)}
-          .bplay:active{transform:scale(.96)}
-          .bplay svg{width:22px;height:22px;fill:currentColor}
-          .mback{position:fixed;inset:0;background:rgba(5,2,3,.78);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);display:flex;align-items:center;justify-content:center;z-index:99;padding:20px}
-          .mcard{width:min(540px,92vw);max-height:84vh;background:linear-gradient(165deg,#211317,#120a0d);border:1px solid var(--b-glow);border-radius:26px;box-shadow:0 24px 60px rgba(0,0,0,.75);display:flex;flex-direction:column;padding:20px 22px;gap:14px;animation:fwd .24s ease-out}
-          .mhead{display:flex;align-items:center;justify-content:space-between}
-          .mhead h3{margin:0;font-size:18px;font-weight:700;color:#ffd6dc}
-          .mclose{width:34px;height:34px;border-radius:50%;border:1px solid var(--b-sub);background:rgba(255,255,255,.07);cursor:pointer;font-weight:700}
-          .mbody{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:4px}
-          .fgrp{display:flex;flex-direction:column;gap:6px;background:rgba(10,6,8,.6);padding:12px 14px;border-radius:16px;border:1px solid var(--b-sub)}
-          .fgrp label{font-size:13px;font-weight:600;color:var(--ink2);display:flex;justify-content:space-between}
-          .fctl{height:38px;padding:0 12px;border-radius:10px;background:#0d0709;border:1px solid var(--b-red);outline:none}
-          input[type=range]{accent-color:var(--r5);width:100%}
-          @keyframes pop{0%{transform:scale(.94)}55%{transform:scale(1.03)}100%{transform:scale(1)}}
-          @keyframes fwd{from{opacity:0;transform:translateY(12px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
-          @keyframes bwd{from{opacity:0;transform:translateY(-12px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
-          .nav.pop{animation:pop .32s ease}.fwd{animation:fwd .3s ease both}.bwd{animation:bwd .3s ease both}
-          </style>
-          </head>
-          <body>
-          <div class="shell">
-            <header class="topbar">
-              <div class="row-g">
-                <div class="brand"><div class="logo">W</div><div class="row-g"><h1>Witch ตัวเรียกใช้งาน</h1><span class="chip">v0.0.5 Pure Red</span></div></div>
-                <button type="button" id="jitBtn" class="jit" onclick="sendN('tapJIT','')"><span class="jdot"></span><span id="jitTxt">JIT: ✕</span></button>
-              </div>
-              <div class="row-g">
-                <button type="button" class="ibtn" onclick="openModal('files')" title="จัดการไฟล์"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg></button>
-                <button type="button" class="ibtn" onclick="openModal('settings')" title="ตั้งค่า"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
-              </div>
-            </header>
-            <div class="ws">
-              <nav class="rail">
-                <button type="button" class="nav act" data-tab="game" data-type=""><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4M8 10v4"/><circle cx="15.5" cy="11" r="1"/><circle cx="17.5" cy="13" r="1"/></svg><span>Game</span></button>
-                <button type="button" class="nav" data-tab="mod" data-type="mod"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg><span>Mod</span></button>
-                <button type="button" class="nav" data-tab="modpack" data-type="modpack"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg><span>Modpack</span></button>
-                <button type="button" class="nav" data-tab="shader" data-type="shader"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.92 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.12-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.96 6.01 17.46 2 12 2z"/></svg><span>Shader</span></button>
-                <button type="button" class="nav" data-tab="resource" data-type="resourcepack"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z"/><path d="M2 13h15"/></svg><span>Resource</span></button>
-                <button type="button" class="nav" data-tab="maps" data-type="datapack"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/></svg><span>Maps</span></button>
-              </nav>
-              <main class="stage">
-                <section class="bento fwd" id="gView">
-                  <div class="banner"><h2>Witch Launcher 0.0.5 — Pure Red Bento V6</h2></div>
-                  <div class="ngrid">
-                    <div class="ncard nfull">
-                      <h3 class="stitle"><span class="sdot"></span> Pure Red Engine (No Legacy UI):</h3>
-                      <ul class="clist">
-                        <li>TGLMT Metal 4.6 &amp; MobileGlues</li>
-                        <li>MADI Frame Gen 120Hz</li>
-                        <li>Apple A16 <span class="tag">-O3</span></li>
-                        <li>FSR-Aware Hotbar 1–9 Fix</li>
-                        <li>Direct Mojang &amp; Fabric Installer</li>
-                        <li>100% Pure Red Bento Modals</li>
-                      </ul>
-                    </div>
-                    <div class="ncard">
-                      <h3 class="stitle"><span class="sdot"></span> จัดการครบในหน้าเดียว:</h3>
-                      <ul class="clist one">
-                        <li>กด ⚙️ / 📁 / + เพิ่มเวอร์ชัน / บัญชี จะเปิดหน้าต่าง Red Modal ทันทีโดยไม่สลับไปหน้าเก่า</li>
-                      </ul>
-                    </div>
-                    <div class="ncard">
-                      <h3 class="stitle"><span class="sdot"></span> เข้าเล่นเกม:</h3>
-                      <ul class="clist one">
-                        <li>แตะเลือกรุ่นด้านขวา (`1.21.1` หรือ `Fabric`) แล้วกดปุ่ม ▶ เพื่อบูตเข้าเกมทันที</li>
-                      </ul>
-                    </div>
-                  </div>
-                </section>
-                <section class="scard" id="sView" hidden>
-                  <div class="stop">
-                    <h2 id="sHead">Mod</h2>
-                    <input type="text" id="sInp" class="sinp" placeholder="ค้นหาบน Modrinth (เช่น Sodium, Iris, Complementary)...">
-                    <button type="button" class="sbtn" onclick="doSearch()">ค้นหา</button>
-                  </div>
-                  <div class="slist" id="sList"></div>
-                </section>
-              </main>
-              <aside class="rpanel">
-                <div class="acard" onclick="openModal('account')">
-                  <div class="ava" id="avaBox">SS</div>
-                  <div class="aname" id="accTxt">Starshow</div>
-                  <div class="cbtn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg></div>
-                </div>
-                <div class="visl">
-                  <div class="vlbl">รุ่นต่างๆ</div>
-                  <div class="vlist" id="vList"></div>
-                  <button type="button" class="badd" onclick="openModal('addVersion')">+ เพิ่มเวอร์ชัน</button>
-                </div>
-                <div class="lisl">
-                  <button type="button" class="bplay" id="playBtn" onclick="doPlay()"><svg viewBox="0 0 24 24"><polygon points="7 5 19 12 7 19 7 5"/></svg><span id="playLbl"></span></button>
-                </div>
-              </aside>
-            </div>
-          </div>
-          <div class="mback" id="modalBg" hidden onclick="if(event.target===this)closeModal()">
-            <div class="mcard"><div class="mhead"><h3 id="mTitle">ตั้งค่า</h3><button class="mclose" onclick="closeModal()">✕</button></div><div class="mbody" id="mBody"></div></div>
-          </div>
-          <script>
-          let st={tab:'game',ptype:'mod',idx:0,vers:[],prefs:{ram:2048,renderer:'libtglmt.dylib',scale:100,guiScale:0},files:[]};
-          function sendN(a,p){if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.witchBridge)window.webkit.messageHandlers.witchBridge.postMessage({action:a,payload:p});}
-          function closeModal(){document.getElementById('modalBg').hidden=true;}
-          function doPlay(){
-            const v=st.vers[st.idx]?st.vers[st.idx].id:'';
-            const lbl=document.getElementById('playLbl');lbl.textContent='กำลังรัน...';
-            sendN('tapPlay',{index:st.idx,versionId:v});
-            setTimeout(()=>{lbl.textContent='';},4500);
-          }
-          window.syncNativeUI=function(d){
-            if(d.accountName){document.getElementById('accTxt').textContent=d.accountName;document.getElementById('avaBox').textContent=d.accountName.substring(0,2).toUpperCase();}
-            if(typeof d.jitActive==='boolean'){document.getElementById('jitBtn').classList.toggle('on',d.jitActive);document.getElementById('jitTxt').textContent=d.jitActive?'JIT: ✓ Ready':'JIT: ✕';}
-            if(d.prefs)st.prefs=Object.assign(st.prefs,d.prefs);
-            if(Array.isArray(d.files))st.files=d.files;
-            if(Array.isArray(d.versions)){
-              const prev=st.vers[st.idx]?st.vers[st.idx].id:'';st.vers=d.versions;
-              if(prev){const f=st.vers.findIndex(x=>x.id===prev);if(f>=0)st.idx=f;}
-              if(st.idx>=st.vers.length)st.idx=0;
-              renderV();
-            }
-          };
-          function renderV(){
-            const el=document.getElementById('vList');el.innerHTML='';
-            if(!st.vers.length){el.innerHTML='<div style="padding:14px;text-align:center;font-size:12.5px;color:var(--muted);border:1px dashed var(--b-sub);border-radius:12px">กด "+ เพิ่มเวอร์ชัน" เพื่อติดตั้งตัวเกม</div>';return;}
-            st.vers.forEach((it,i)=>{
-              const r=document.createElement('div');r.className='vitem'+(i===st.idx?' sel':'');
-              r.innerHTML='<div class="vinfo"><span class="vico">'+(it.loader?'⛓':'❖')+'</span><span class="vname">'+it.name+'</span>'+(it.loader?'<span class="lbadge">'+it.loader+'</span>':'')+'</div>';
-              const g=document.createElement('button');g.type='button';g.className='mgear';g.textContent='🗑';
-              g.onclick=e=>{e.stopPropagation();if(confirm('ลบโปรไฟล์ '+it.id+' ?'))sendN('deleteVersion',it.id);};
-              r.appendChild(g);
-              r.onclick=()=>{st.idx=i;sendN('selectVersion',{index:i,versionId:it.id});renderV();};
-              el.appendChild(r);
-            });
-          }
-          async function openModal(kind){
-            const bg=document.getElementById('modalBg'),t=document.getElementById('mTitle'),b=document.getElementById('mBody');
-            bg.hidden=false;
-            if(kind==='settings'){
-              t.textContent='⚙️ ตั้งค่าระบบ Witch Red';
-              b.innerHTML='<div class="fgrp"><label><span>RAM จัดสรร (MB)</span><b id="ramVal">'+st.prefs.ram+' MB</b></label><input type="range" min="1024" max="6144" step="256" value="'+st.prefs.ram+'" oninput="document.getElementById(\'ramVal\').textContent=this.value+\' MB\';st.prefs.ram=+this.value"></div>'+
-              '<div class="fgrp"><label><span>Renderer เรนเดอร์กราฟิก</span></label><select class="fctl" onchange="st.prefs.renderer=this.value"><option value="libtglmt.dylib"'+(st.prefs.renderer.includes('tglmt')?' selected':'')+'>TGLMT (OpenGL 4.6 to Metal)</option><option value="libmobileglues.dylib"'+(st.prefs.renderer.includes('mobile')?' selected':'')+'>MobileGlues (Shader Speed)</option><option value="libgl4es_114.dylib"'+(st.prefs.renderer.includes('gl4es')?' selected':'')+'>HolyGL4ES (Classic)</option></select></div>'+
-              '<div class="fgrp"><label><span>ความละเอียดเรนเดอร์ (Resolution %)</span><b id="scVal">'+st.prefs.scale+'%</b></label><input type="range" min="25" max="100" step="5" value="'+st.prefs.scale+'" oninput="document.getElementById(\'scVal\').textContent=this.value+\'%\';st.prefs.scale=+this.value"></div>'+
-              '<div class="fgrp"><label><span>ขนาดปุ่ม GUI Scale (options.txt)</span></label><select class="fctl" onchange="st.prefs.guiScale=+this.value"><option value="0"'+(st.prefs.guiScale==0?' selected':'')+'>Auto (0)</option><option value="2"'+(st.prefs.guiScale==2?' selected':'')+'>2x (แนะนำจอ iPhone)</option><option value="3"'+(st.prefs.guiScale==3?' selected':'')+'>3x</option><option value="4"'+(st.prefs.guiScale==4?' selected':'')+'>4x</option></select></div>'+
-              '<button class="sbtn" style="width:100%;height:44px" onclick="sendN(\'savePrefs\',st.prefs);closeModal()">บันทึกการตั้งค่าทั้งหมด</button>';
-            }else if(kind==='account'){
-              t.textContent='👤 จัดการบัญชีผู้เล่น';
-              const cur=document.getElementById('accTxt').textContent;
-              b.innerHTML='<div class="fgrp"><label>ชื่อผู้เล่น (Offline / Local Username)</label><input id="accInp" class="fctl" value="'+cur+'"></div>'+
-              '<button class="sbtn" style="width:100%;height:44px" onclick="sendN(\'saveAccount\',document.getElementById(\'accInp\').value.trim());closeModal()">บันทึกและใช้งานชื่อนี้</button>'+
-              '<button class="badd" onclick="sendN(\'msLogin\',\'\');closeModal()">ล็อกอินบัญชีแท้ Microsoft (OAuth)</button>';
-            }else if(kind==='files'){
-              t.textContent='📁 โฟลเดอร์เกม & ไฟล์ที่ติดตั้ง';
-              sendN('listFiles','');
-              b.innerHTML='<button class="sbtn" onclick="sendN(\'openIOSFiles\',\'\')">เปิดในแอปไฟล์ (iOS Files)</button><div id="fBox" style="display:flex;flex-direction:column;gap:8px;margin-top:6px"><div style="color:var(--muted);font-size:13px">รายการไฟล์ใน mods / shaderpacks:</div></div>';
-              setTimeout(()=>{
-                const fb=document.getElementById('fBox');if(!fb)return;
-                (st.files||[]).forEach(fn=>{const r=document.createElement('div');r.className='srow';r.innerHTML='<div class="smeta"><div class="sttl">'+fn+'</div></div>';fb.appendChild(r);});
-              },250);
-            }else if(kind==='addVersion'){
-              t.textContent='➕ ติดตั้งเวอร์ชันใหม่ (Vanilla & Fabric)';
-              b.innerHTML='<div style="color:var(--muted);font-size:13px">กำลังดึงรายการเวอร์ชันแท้จาก Mojang &amp; Fabric...</div>';
-              try{
-                const [mr,fr]=await Promise.all([fetch('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'),fetch('https://meta.fabricmc.net/v2/versions/loader')]);
-                const mj=await mr.json(),fj=await fr.json();
-                const ldr=fj&&fj[0]?fj[0].version:'0.16.10';
-                const rels=(mj.versions||[]).filter(v=>v.type==='release').slice(0,22);
-                b.innerHTML='';
-                rels.forEach(v=>{
-                  const r=document.createElement('div');r.className='srow';
-                  r.innerHTML='<div class="smeta"><div class="sttl">Minecraft '+v.id+'</div><div class="sdsc">Official Release / Fabric '+ldr+'</div></div>';
-                  const bv=document.createElement('button');bv.className='bdl';bv.textContent='+ Vanilla';
-                  bv.onclick=()=>{bv.textContent='กำลังลง...';sendN('installVanilla',{id:v.id,url:v.url});setTimeout(()=>{bv.textContent='✓ เสร็จสิ้น';bv.classList.add('ok');},900);};
-                  const bf=document.createElement('button');bf.className='bdl';bf.textContent='+ Fabric';
-                  bf.onclick=()=>{bf.textContent='กำลังลง...';const fid='fabric-loader-'+ldr+'-'+v.id;sendN('installVanilla',{id:fid,url:'https://meta.fabricmc.net/v2/versions/loader/'+v.id+'/'+ldr+'/profile/json'});setTimeout(()=>{bf.textContent='✓ เสร็จสิ้น';bf.classList.add('ok');},900);};
-                  r.appendChild(bv);r.appendChild(bf);b.appendChild(r);
-                });
-              }catch(e){b.innerHTML='<div style="color:var(--r4)">เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ</div>';}
-            }
-          }
-          async function doSearch(){
-            const el=document.getElementById('sList'),q=document.getElementById('sInp').value.trim(),pt=st.ptype||'mod';
-            el.innerHTML='<div style="padding:24px;text-align:center;color:var(--muted)">กำลังโหลดจาก Modrinth...</div>';
-            try{
-              const fc=encodeURIComponent('[["project_type:'+pt+'"]]');
-              const rs=await fetch('https://api.modrinth.com/v2/search?limit=16&query='+encodeURIComponent(q)+'&facets='+fc);
-              const js=await rs.json();el.innerHTML='';
-              (js.hits||[]).forEach(h=>{
-                const r=document.createElement('div');r.className='srow';
-                r.innerHTML='<img class="sico" src="'+(h.icon_url||'')+'"><div class="smeta"><div class="sttl">'+h.title+'</div><div class="sdsc">'+(h.description||'')+'</div></div>';
-                const b=document.createElement('button');b.className='bdl';b.textContent='ดาวน์โหลด';
-                b.onclick=async()=>{
-                  b.textContent='กำลังโหลด...';
-                  try{
-                    const vr=await fetch('https://api.modrinth.com/v2/project/'+encodeURIComponent(h.project_id)+'/version');
-                    const vs=await vr.json();
-                    if(vs&&vs[0]&&vs[0].files&&vs[0].files[0]){sendN('downloadAsset',{url:vs[0].files[0].url,filename:vs[0].files[0].filename,type:pt});b.textContent='✓ ติดตั้งแล้ว';b.classList.add('ok');}
-                  }catch(e){b.textContent='ลองใหม่';}
-                };
-                r.appendChild(b);el.appendChild(r);
-              });
-            }catch(e){el.innerHTML='<div style="padding:24px;text-align:center;color:var(--r4)">โหลดไม่สำเร็จ</div>';}
-          }
-          document.getElementById('sInp').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch();});
-          const navs=Array.from(document.querySelectorAll('.nav'));
-          navs.forEach((b,i)=>{
-            b.addEventListener('click',()=>{
-              const t=b.getAttribute('data-tab'),pt=b.getAttribute('data-type');
-              const pi=navs.findIndex(x=>x.getAttribute('data-tab')===st.tab);
-              navs.forEach(x=>{x.classList.toggle('act',x===b);x.classList.remove('pop');});
-              void b.offsetWidth;b.classList.add('pop');
-              const an=i>=pi?'fwd':'bwd';st.tab=t;
-              const gv=document.getElementById('gView'),sv=document.getElementById('sView');
-              if(t==='game'){sv.hidden=true;gv.hidden=false;gv.classList.remove('fwd','bwd');void gv.offsetWidth;gv.classList.add(an);}
-              else{st.ptype=pt;document.getElementById('sHead').textContent=b.textContent.trim();gv.hidden=true;sv.hidden=false;sv.classList.remove('fwd','bwd');void sv.offsetWidth;sv.classList.add(an);doSearch();}
-            });
-          });
-          sendN('ready','');
-          </script>
-          </body>
-          </html>
-          HTML_EOF
-
-          python3 - << 'PY_EOF'
-          import os, re, base64
-          if not os.path.isdir("Natives"): raise SystemExit(0)
-          with open("/tmp/witch_red_bento_v6.html", "rb") as f:
-              b64_html = base64.b64encode(f.read()).decode("ascii")
-
-          app_name = os.environ.get("INPUT_APP_NAME", "Witch Red").strip()
-          main_plist = os.path.join("Natives", "Info.plist")
-          if app_name and app_name != "Witch" and os.path.isfile(main_plist):
-              with open(main_plist, "r", encoding="utf-8", errors="ignore") as f: pl = f.read()
-              if "<key>CFBundleDisplayName</key>" in pl:
-                  pl = re.sub(r"(<key>CFBundleDisplayName</key>\s*<string>)[^<]*(</string>)", rf"\g<1>{app_name}\g<2>", pl, count=1)
-              elif "</dict>" in pl:
-                  pl = re.sub(r"(\s*</dict>\s*</plist>)", rf"\n\t<key>CFBundleDisplayName</key>\n\t<string>{app_name}</string>\1", pl, count=1)
-              with open(main_plist, "w", encoding="utf-8") as f: f.write(pl)
-
-          objc_v6 = r'''
-          // WITCH_BENTO_V6_PURE_ZERO_LEGACY
-          #import <UIKit/UIKit.h>
-          #import <WebKit/WebKit.h>
-          #import <objc/runtime.h>
-          #include <dlfcn.h>
-          #include <sys/types.h>
-          #include <sys/sysctl.h>
-
-          static NSString *const kWitchBentoV6B64 = @"__B64_HTML__";
-
-          static void wb6_swizzle(Class cls, SEL origSel, SEL swizSel) {
-              Method origM = class_getInstanceMethod(cls, origSel);
-              Method swizM = class_getInstanceMethod(cls, swizSel);
-              if (!origM || !swizM) return;
-              if (class_addMethod(cls, origSel, method_getImplementation(swizM), method_getTypeEncoding(swizM))) {
-                  class_replaceMethod(cls, swizSel, method_getImplementation(origM), method_getTypeEncoding(origM));
-              } else {
-                  method_exchangeImplementations(origM, swizM);
-              }
-          }
-
-          static BOOL wb6_isJITActive(void) {
-              int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
-              struct kinfo_proc info;
-              size_t size = sizeof(info);
-              info.kp_proc.p_flag = 0;
-              if (sysctl(mib, 4, &info, &size, NULL, 0) == 0) return ((info.kp_proc.p_flag & P_TRACED) != 0);
-              return NO;
-          }
-
-          static void wb6_collectAXNodes(id node, NSMutableArray<NSDictionary *> *outArr, NSMutableSet *visited, int depth) {
-              if (!node || depth > 15) return;
-              NSValue *ptr = [NSValue valueWithNonretainedObject:node];
-              if ([visited containsObject:ptr]) return;
-              [visited addObject:ptr];
-              if ([node isKindOfClass:[UIView class]]) {
-                  UIView *v = (UIView *)node;
-                  if (v.tag == 936966 || v.hidden) return;
-              }
-              CGRect af = [node respondsToSelector:@selector(accessibilityFrame)] ? [node accessibilityFrame] : CGRectZero;
-              NSString *lbl = ([node respondsToSelector:@selector(accessibilityLabel)] ? [node accessibilityLabel] : nil) ?: @"";
-              UIAccessibilityTraits tr = [node respondsToSelector:@selector(accessibilityTraits)] ? [node accessibilityTraits] : 0;
-              BOOL isBtn = ((tr & UIAccessibilityTraitButton) != 0) || [node isKindOfClass:[UIControl class]];
-              if (isBtn && af.size.width >= 16 && af.size.height >= 16) {
-                  [outArr addObject:@{@"obj": node, @"label": lbl, @"rect": [NSValue valueWithCGRect:af]}];
-              }
-              if ([node respondsToSelector:@selector(accessibilityElements)] && [[node accessibilityElements] isKindOfClass:[NSArray class]]) {
-                  for (id child in [node accessibilityElements]) wb6_collectAXNodes(child, outArr, visited, depth + 1);
-              } else if ([node respondsToSelector:@selector(accessibilityElementCount)]) {
-                  NSInteger cnt = [node accessibilityElementCount];
-                  if (cnt > 0 && cnt < 200) {
-                      for (NSInteger i = 0; i < cnt; i++) wb6_collectAXNodes([node accessibilityElementAtIndex:i], outArr, visited, depth + 1);
-                  }
-              }
-              if ([node isKindOfClass:[UIView class]]) {
-                  for (UIView *sub in [((UIView *)node).subviews copy]) wb6_collectAXNodes(sub, outArr, visited, depth + 1);
-              }
-          }
-
-          static BOOL wb6_triggerNode(NSDictionary *entry) {
-              if (!entry) return NO;
-              id obj = entry[@"obj"];
-              if ([obj isKindOfClass:[UIControl class]]) {
-                  [(UIControl *)obj sendActionsForControlEvents:UIControlEventTouchUpInside];
-                  return YES;
-              }
-              if ([obj respondsToSelector:@selector(accessibilityActivate)] && [obj accessibilityActivate]) return YES;
-              return NO;
-          }
-
-          @interface WitchBentoV6Shell : UIView <WKScriptMessageHandler>
-          @property (nonatomic, strong) WKWebView *webView;
-          - (void)syncAllState;
-          @end
-
-          @implementation WitchBentoV6Shell
-
-          - (instancetype)initWithFrame:(CGRect)frame {
-              if (self = [super initWithFrame:frame]) {
-                  dlopen("/System/Library/Frameworks/WebKit.framework/WebKit", RTLD_NOW);
-                  self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-                  self.backgroundColor = [UIColor colorWithRed:9/255.0 green:5/255.0 blue:6/255.0 alpha:1.0];
-                  Class cfgCls = NSClassFromString(@"WKWebViewConfiguration");
-                  Class webCls = NSClassFromString(@"WKWebView");
-                  if (cfgCls && webCls) {
-                      WKWebViewConfiguration *cfg = [[cfgCls alloc] init];
-                      [cfg.userContentController addScriptMessageHandler:self name:@"witchBridge"];
-                      _webView = [[webCls alloc] initWithFrame:self.bounds configuration:cfg];
-                      _webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-                      _webView.opaque = NO;
-                      _webView.backgroundColor = [UIColor clearColor];
-                      _webView.scrollView.backgroundColor = [UIColor clearColor];
-                      _webView.scrollView.bounces = NO;
-                      if (@available(iOS 11.0, *)) _webView.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
-                      [self addSubview:_webView];
-                      NSData *d = [[NSData alloc] initWithBase64EncodedString:kWitchBentoV6B64 options:0];
-                      NSString *html = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
-                      if (html) [_webView loadHTMLString:html baseURL:nil];
-                  }
-                  [NSTimer scheduledTimerWithTimeInterval:1.5 target:self selector:@selector(syncAllState) userInfo:nil repeats:YES];
-              }
-              return self;
-          }
-
-          - (NSString *)activeMcRoot {
-              NSFileManager *fm = [NSFileManager defaultManager];
-              const char *h = getenv("POJAV_HOME");
-              NSMutableArray<NSString *> *roots = [NSMutableArray array];
-              if (h && h[0]) [roots addObject:[NSString stringWithUTF8String:h]];
-              NSString *appSup = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
-              NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-              if (appSup) [roots addObject:appSup];
-              if (docs) [roots addObject:docs];
-              for (NSString *r in roots) {
-                  for (NSString *sub in @[@".minecraft", @"minecraft", @"instances/default", @""]) {
-                      NSString *cand = sub.length ? [r stringByAppendingPathComponent:sub] : r;
-                      if ([fm fileExistsAtPath:[cand stringByAppendingPathComponent:@"versions"]] || [fm fileExistsAtPath:[cand stringByAppendingPathComponent:@"options.txt"]]) {
-                          return cand;
-                      }
-                  }
-              }
-              return [docs stringByAppendingPathComponent:@".minecraft"];
-          }
-
-          - (void)syncAllState {
-              if (!_webView || self.hidden) return;
-              NSFileManager *fm = [NSFileManager defaultManager];
-              NSMutableArray<NSDictionary *> *cleanVers = [NSMutableArray array];
-              NSMutableSet<NSString *> *seen = [NSMutableSet set];
-
-              NSDirectoryEnumerator *en = [fm enumeratorAtPath:NSHomeDirectory()];
-              NSString *rel = nil;
-              while ((rel = [en nextObject])) {
-                  if ([rel componentsSeparatedByString:@"/"].count > 5) { [en skipDescendants]; continue; }
-                  NSString *last = [rel lastPathComponent];
-                  if ([last isEqualToString:@"versions"] || [last isEqualToString:@"instances"]) {
-                      NSString *vDir = [NSHomeDirectory() stringByAppendingPathComponent:rel];
-                      for (NSString *it in [[fm contentsOfDirectoryAtPath:vDir error:nil] sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
-                          if ([it hasPrefix:@"."] || [seen containsObject:it]) continue;
-                          BOOL isD = NO;
-                          if ([fm fileExistsAtPath:[vDir stringByAppendingPathComponent:it] isDirectory:&isD] && isD) {
-                              [seen addObject:it];
-                              NSString *low = it.lowercaseString;
-                              NSString *ldr = [low containsString:@"fabric"] ? @"Fabric" : ([low containsString:@"neoforge"] ? @"NeoForge" : ([low containsString:@"forge"] ? @"Forge" : @""));
-                              NSString *disp = (it.length > 16) ? [NSString stringWithFormat:@"%@...%@", [it substringToIndex:7], [it substringFromIndex:it.length - 6]] : it;
-                              [cleanVers addObject:@{@"id": it, @"name": disp, @"loader": ldr}];
-                          }
-                      }
-                  }
-              }
-
-              UIWindow *win = self.window;
-              if (win && cleanVers.count == 0) {
-                  NSMutableArray<NSDictionary *> *nodes = [NSMutableArray array];
-                  wb6_collectAXNodes(win, nodes, [NSMutableSet set], 0);
-                  CGSize scr = UIScreen.mainScreen.bounds.size;
-                  CGFloat W = MAX(scr.width, scr.height), H = MIN(scr.width, scr.height);
-                  for (NSDictionary *n in nodes) {
-                      CGRect r = [n[@"rect"] CGRectValue];
-                      NSString *lbl = [n[@"label"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                      if (lbl.length > 1 && CGRectGetMidX(r) > W * 0.65 && CGRectGetMidY(r) > 160 && CGRectGetMidY(r) < H - 125 && r.size.width >= 60) {
-                          if (![seen containsObject:lbl] && ![lbl containsString:@"เพิ่ม"] && ![lbl.lowercaseString containsString:@"add"]) {
-                              [seen addObject:lbl];
-                              NSString *ldr = [lbl.lowercaseString containsString:@"fab"] ? @"Fabric" : @"";
-                              [cleanVers addObject:@{@"id": lbl, @"name": lbl, @"loader": ldr}];
-                          }
-                      }
-                  }
-              }
-
-              NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-              NSString *accName = [ud stringForKey:@"witch_custom_username"] ?: @"Starshow";
-              NSDictionary *prefs = @{
-                  @"ram": @([ud integerForKey:@"allocatedMem"] > 0 ? [ud integerForKey:@"allocatedMem"] : 2048),
-                  @"renderer": [ud stringForKey:@"renderer"] ?: @"libtglmt.dylib",
-                  @"scale": @([ud integerForKey:@"resolution"] > 0 ? [ud integerForKey:@"resolution"] : 100),
-                  @"guiScale": @([ud integerForKey:@"witch_gui_scale"])
-              };
-
-              NSDictionary *state = @{@"accountName": accName, @"jitActive": @(wb6_isJITActive()), @"versions": cleanVers, @"prefs": prefs};
-              NSData *jd = [NSJSONSerialization dataWithJSONObject:state options:0 error:nil];
-              NSString *jsStr = [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding] ?: @"{}";
-              [_webView evaluateJavaScript:[NSString stringWithFormat:@"window.syncNativeUI && window.syncNativeUI(%@);", jsStr] completionHandler:nil];
-          }
-
-          - (void)silentSelectAndLaunch:(NSInteger)idx play:(BOOL)doPlay {
-              UIWindow *win = self.window;
-              if (!win) return;
-              NSMutableArray<NSDictionary *> *nodes = [NSMutableArray array];
-              wb6_collectAXNodes(win, nodes, [NSMutableSet set], 0);
-              CGSize scr = UIScreen.mainScreen.bounds.size;
-              CGFloat W = MAX(scr.width, scr.height), H = MIN(scr.width, scr.height);
-              NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
-              NSDictionary *playNode = nil;
-              for (NSDictionary *n in nodes) {
-                  CGRect r = [n[@"rect"] CGRectValue];
-                  NSString *l = [n[@"label"] lowercaseString];
-                  if (CGRectGetMidX(r) > W * 0.65 && CGRectGetMidY(r) > 160 && CGRectGetMidY(r) < H - 120 && r.size.width >= 60) [rows addObject:n];
-                  if ([l containsString:@"play"] || [l containsString:@"เริ่ม"] || (CGRectGetMidX(r) > W * 0.65 && CGRectGetMidY(r) > H - 90 && r.size.width >= 80)) playNode = n;
-              }
-              [rows sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-                  return [@(CGRectGetMidY([a[@"rect"] CGRectValue])) compare:@(CGRectGetMidY([b[@"rect"] CGRectValue]))];
-              }];
-              if (idx >= 0 && idx < rows.count) wb6_triggerNode(rows[idx]);
-              if (doPlay && playNode) {
-                  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                      wb6_triggerNode(playNode);
-                  });
-              }
-          }
-
-          - (void)userContentController:(WKUserContentController *)uc didReceiveScriptMessage:(WKScriptMessage *)message {
-              NSDictionary *body = [message.body isKindOfClass:[NSDictionary class]] ? message.body : @{};
-              NSString *action = body[@"action"] ?: @"";
-              id payload = body[@"payload"];
-              NSFileManager *fm = [NSFileManager defaultManager];
-              NSString *mcRoot = [self activeMcRoot];
-
-              if ([action isEqualToString:@"ready"]) {
-                  [self syncAllState];
-              } else if ([action isEqualToString:@"savePrefs"] && [payload isKindOfClass:[NSDictionary class]]) {
-                  NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-                  NSInteger ram = [payload[@"ram"] integerValue] ?: 2048;
-                  NSString *ren = payload[@"renderer"] ?: @"libtglmt.dylib";
-                  NSInteger sc = [payload[@"scale"] integerValue] ?: 100;
-                  NSInteger gs = [payload[@"guiScale"] integerValue];
-                  [ud setInteger:ram forKey:@"allocatedMem"];
-                  [ud setObject:ren forKey:@"renderer"];
-                  [ud setInteger:sc forKey:@"resolution"];
-                  [ud setInteger:gs forKey:@"witch_gui_scale"];
-                  [ud synchronize];
-                  setenv("POJAV_RENDERER", [ren UTF8String], 1);
-                  NSString *optPath = [mcRoot stringByAppendingPathComponent:@"options.txt"];
-                  NSString *optTxt = [NSString stringWithContentsOfFile:optPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
-                  if ([optTxt containsString:@"guiScale:"]) {
-                      optTxt = [optTxt stringByReplacingOccurrencesOfString:@"guiScale:[0-9]+" withString:[NSString stringWithFormat:@"guiScale:%ld", (long)gs] options:NSRegularExpressionSearch range:NSMakeRange(0, optTxt.length)];
-                  } else {
-                      optTxt = [optTxt stringByAppendingFormat:@"\nguiScale:%ld\n", (long)gs];
-                  }
-                  [fm createDirectoryAtPath:mcRoot withIntermediateDirectories:YES attributes:nil error:nil];
-                  [optTxt writeToFile:optPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-                  [self syncAllState];
-              } else if ([action isEqualToString:@"saveAccount"] && [payload isKindOfClass:[NSString class]]) {
-                  NSString *uname = [payload length] ? payload : @"Starshow";
-                  [[NSUserDefaults standardUserDefaults] setObject:uname forKey:@"witch_custom_username"];
-                  NSString *accDir = [[mcRoot stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"accounts"];
-                  [fm createDirectoryAtPath:accDir withIntermediateDirectories:YES attributes:nil error:nil];
-                  NSDictionary *accJson = @{@"username": uname, @"accessToken": @"0", @"profileId": @"00000000-0000-0000-0000-000000000000"};
-                  NSData *ad = [NSJSONSerialization dataWithJSONObject:accJson options:NSJSONWritingPrettyPrinted error:nil];
-                  [ad writeToFile:[accDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.json", uname]] atomically:YES];
-                  [self syncAllState];
-              } else if ([action isEqualToString:@"installVanilla"] && [payload isKindOfClass:[NSDictionary class]]) {
-                  NSString *vid = payload[@"id"], *vurl = payload[@"url"];
-                  if (vid.length && vurl.length) {
-                      NSString *vDir = [[mcRoot stringByAppendingPathComponent:@"versions"] stringByAppendingPathComponent:vid];
-                      [fm createDirectoryAtPath:vDir withIntermediateDirectories:YES attributes:nil error:nil];
-                      NSURL *u = [NSURL URLWithString:vurl];
-                      if (u) {
-                          [[[NSURLSession sharedSession] dataTaskWithURL:u completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
-                              if (data && !e) {
-                                  [data writeToFile:[vDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.json", vid]] atomically:YES];
-                                  dispatch_async(dispatch_get_main_queue(), ^{ [self syncAllState]; });
-                              }
-                          }] resume];
-                      }
-                  }
-              } else if ([action isEqualToString:@"deleteVersion"] && [payload isKindOfClass:[NSString class]]) {
-                  NSString *vDir = [[mcRoot stringByAppendingPathComponent:@"versions"] stringByAppendingPathComponent:payload];
-                  [fm removeItemAtPath:vDir error:nil];
-                  [self syncAllState];
-              } else if ([action isEqualToString:@"downloadAsset"] && [payload isKindOfClass:[NSDictionary class]]) {
-                  NSString *urlStr = payload[@"url"], *fn = [payload[@"filename"] lastPathComponent], *pt = payload[@"type"] ?: @"mod";
-                  NSString *sub = [pt isEqualToString:@"shader"] ? @"shaderpacks" : ([pt isEqualToString:@"resourcepack"] ? @"resourcepacks" : @"mods");
-                  NSString *destDir = [mcRoot stringByAppendingPathComponent:sub];
-                  [fm createDirectoryAtPath:destDir withIntermediateDirectories:YES attributes:nil error:nil];
-                  NSURL *u = [NSURL URLWithString:urlStr];
-                  if (u && fn.length) {
-                      [[[NSURLSession sharedSession] downloadTaskWithURL:u completionHandler:^(NSURL *loc, NSURLResponse *r, NSError *e) {
-                          if (loc && !e) {
-                              NSString *dp = [destDir stringByAppendingPathComponent:fn];
-                              [fm removeItemAtPath:dp error:nil];
-                              [fm moveItemAtURL:loc toURL:[NSURL fileURLWithPath:dp] error:nil];
-                          }
-                      }] resume];
-                  }
-              } else if ([action isEqualToString:@"listFiles"]) {
-                  NSMutableArray<NSString *> *fl = [NSMutableArray array];
-                  for (NSString *sub in @[@"mods", @"shaderpacks", @"resourcepacks"]) {
-                      for (NSString *fn in [fm contentsOfDirectoryAtPath:[mcRoot stringByAppendingPathComponent:sub] error:nil]) {
-                          if (![fn hasPrefix:@"."]) [fl addObject:[NSString stringWithFormat:@"[%@] %@", sub, fn]];
-                      }
-                  }
-                  NSData *jd = [NSJSONSerialization dataWithJSONObject:@{@"files": fl} options:0 error:nil];
-                  NSString *js = [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding] ?: @"{}";
-                  [_webView evaluateJavaScript:[NSString stringWithFormat:@"window.syncNativeUI(%@);", js] completionHandler:nil];
-              } else if ([action isEqualToString:@"openIOSFiles"]) {
-                  NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"shareddocuments://%@", [mcRoot stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLPathAllowedCharacterSet]]]];
-                  if (u) [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil];
-              } else if ([action isEqualToString:@"selectVersion"] && [payload isKindOfClass:[NSDictionary class]]) {
-                  NSString *vid = payload[@"versionId"] ?: @"";
-                  if (vid.length) [[NSUserDefaults standardUserDefaults] setObject:vid forKey:@"selected_version"];
-                  [self silentSelectAndLaunch:[payload[@"index"] integerValue] play:NO];
-              } else if ([action isEqualToString:@"tapPlay"] && [payload isKindOfClass:[NSDictionary class]]) {
-                  NSString *vid = payload[@"versionId"] ?: @"";
-                  if (vid.length) [[NSUserDefaults standardUserDefaults] setObject:vid forKey:@"selected_version"];
-                  [self silentSelectAndLaunch:[payload[@"index"] integerValue] play:YES];
-              } else if ([action isEqualToString:@"tapJIT"] || [action isEqualToString:@"msLogin"]) {
-                  UIWindow *win = self.window;
-                  NSMutableArray<NSDictionary *> *nodes = [NSMutableArray array];
-                  wb6_collectAXNodes(win, nodes, [NSMutableSet set], 0);
-                  for (NSDictionary *n in nodes) {
-                      NSString *l = [n[@"label"] lowercaseString];
-                      if ([action isEqualToString:@"tapJIT"] && [l containsString:@"jit"]) { wb6_triggerNode(n); break; }
-                      if ([action isEqualToString:@"msLogin"] && ([l containsString:@"microsoft"] || [l containsString:@"account"])) { wb6_triggerNode(n); break; }
-                  }
-              }
-          }
-          @end
-
-          @interface UIViewController (WitchBentoV6Pure)
-          - (void)wb6_viewWillAppear:(BOOL)animated;
-          @end
-
-          @implementation UIViewController (WitchBentoV6Pure)
-          + (void)load {
-              static dispatch_once_t onceToken;
-              dispatch_once(&onceToken, ^{
-                  wb6_swizzle(self, @selector(viewWillAppear:), @selector(wb6_viewWillAppear:));
-              });
-          }
-
-          - (void)wb6_viewWillAppear:(BOOL)animated {
-              [self wb6_viewWillAppear:animated];
-              NSString *cls = NSStringFromClass([self class]);
-              UIWindow *win = self.view.window ?: UIApplication.sharedApplication.windows.firstObject;
-              if (!win) return;
-
-              if ([cls containsString:@"Surface"]) {
-                  [win viewWithTag:936966].hidden = YES;
-                  return;
-              }
-              if (self.presentingViewController != nil || self.parentViewController != nil) return;
-              if ([cls hasPrefix:@"UI"] || [cls hasPrefix:@"_UI"] || [cls hasPrefix:@"SF"] || [cls hasPrefix:@"AS"] || [cls hasPrefix:@"DOC"]) return;
-
-              UIView *hostView = win.rootViewController ? win.rootViewController.view : self.view;
-              WitchBentoV6Shell *shell = (WitchBentoV6Shell *)[hostView viewWithTag:936966];
-              if (!shell) {
-                  shell = [[WitchBentoV6Shell alloc] initWithFrame:hostView.bounds];
-                  shell.tag = 936966;
-                  [hostView addSubview:shell];
-              } else {
-                  shell.hidden = NO;
-                  shell.frame = hostView.bounds;
-                  [hostView bringSubviewToFront:shell];
-                  [shell syncAllState];
-              }
-          }
-          @end
-          '''.replace("__B64_HTML__", b64_html)
-
-          candidates = []
-          preferred = ["SurfaceViewController.m", "LauncherNavigationController.m", "LauncherSplitViewController.m", "LauncherMenuViewController.m"]
-          for root, _, files in os.walk("Natives"):
-              if "external" in root or "build" in root: continue
-              for fn in files:
-                  if fn.endswith(".m"):
-                      p = os.path.join(root, fn)
-                      with open(p, "r", encoding="utf-8", errors="ignore") as f: src = f.read()
-                      if "UIKit/UIKit.h" in src or fn in preferred:
-                          rank = preferred.index(fn) if fn in preferred else 99
-                          candidates.append((rank, p, src))
-          candidates.sort(key=lambda x: x[0])
-          if candidates:
-              _, target_p, target_src = candidates[0]
-              if "WITCH_BENTO_V6_PURE_ZERO_LEGACY" not in target_src:
-                  with open(target_p, "w", encoding="utf-8") as f:
-                      f.write(target_src + "\n" + objc_v6)
-                  print("Injected Pure Red Bento V6 into:", target_p)
-          PY_EOF
-
-      - name: 6. เตรียมตัวซ่อมไฟล์ StikJIT.swiftinterface อัตโนมัติ
-        run: |
-          cat << 'EOF' > /tmp/fix_stikjit.py
-          import os, re
-          ws = os.environ.get("GITHUB_WORKSPACE", ".")
-          for root, _, files in os.walk(ws):
-              if ".git" in root or "StikJIT" not in root: continue
-              for fn in files:
-                  if not fn.endswith(".swiftinterface"): continue
-                  p = os.path.join(root, fn)
-                  try:
-                      with open(p, "r", encoding="utf-8", errors="ignore") as f: lines = f.readlines()
-                  except Exception: continue
-                  if any("PATCHED_STIKJIT_SHADOWING" in l for l in lines): continue
-                  new_lines, changed = [], False
-                  for line in lines:
-                      if line.lstrip().startswith("//"): new_lines.append(line)
-                      else:
-                          nl = re.sub(r"(?<![.\w])StikJIT\.", "", line)
-                          if nl != line: changed = True
-                          new_lines.append(nl)
-                  if changed:
-                      new_lines.append("\n// PATCHED_STIKJIT_SHADOWING\n")
-                      with open(p, "w", encoding="utf-8") as f: f.writelines(new_lines)
-          EOF
-          python3 /tmp/fix_stikjit.py
-          mkdir -p /tmp/xcwrap
-          REAL_XC=$(xcrun --find xcodebuild)
-          cat << EOF > /tmp/xcwrap/xcodebuild
-          #!/bin/bash
-          python3 /tmp/fix_stikjit.py >/dev/null 2>&1 || true
-          exec "$REAL_XC" "\$@"
-          EOF
-          chmod +x /tmp/xcwrap/xcodebuild
-          echo "/tmp/xcwrap" >> "$GITHUB_PATH"
-
-      - name: 7. ดาวน์โหลดชุด JRE และคอมไพล์สร้างไฟล์ .ipa จนจบ
+      - name: 5. Build Clean IPA
         run: |
           make jre-download JAVA_HOME="$JAVA_HOME"
           EXTRA_ARGS=""
           if [ "$INPUT_TROLLSTORE" = "true" ]; then EXTRA_ARGS="TROLLSTORE_JIT_ENT=1"; fi
-          set +e
-          make -j"$(sysctl -n hw.ncpu)" package JAVA_HOME="$JAVA_HOME" $EXTRA_ARGS 2>&1 | tee /tmp/build.log
-          MAKE_STATUS=${PIPESTATUS[0]}
-          set -e
-          if [ "$MAKE_STATUS" -ne 0 ]; then
-            grep -n -E -C 3 "(error:|Error |make: \*\*\*)" /tmp/build.log | tail -n 120 > /tmp/error-summary.txt || tail -n 120 /tmp/build.log > /tmp/error-summary.txt
-            cat /tmp/error-summary.txt
-            exit "$MAKE_STATUS"
-          fi
+          make -j"$(sysctl -n hw.ncpu)" package JAVA_HOME="$JAVA_HOME" $EXTRA_ARGS
           mkdir -p artifacts
           find . -maxdepth 3 -name "*.ipa" ! -path "./artifacts/*" -exec cp -f {} artifacts/ \; || true
-          ls -lh artifacts/
 
-      - name: 8. อัปโหลดไฟล์ .ipa เก็บไว้ใน Artifacts
+      - name: 6. Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Witch-PureRed-BentoV6-${{ inputs.cpu_target }}-IPA
+          name: Witch-Clean-HotbarFix-IPA
           path: artifacts/*.ipa
           if-no-files-found: error
 
-      - name: 9. สร้างหน้าดาวน์โหลดไฟล์ .ipa ตรงในแท็บ Releases
+      - name: 7. Publish Release
         if: inputs.publish_release == true
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ultra-v${{ github.run_number }}
-          name: "${{ inputs.app_name }} Pure Red Bento V6 #${{ github.run_number }} (${{ inputs.cpu_target }})"
-          body: |
-            - **Runner OS:** `${{ inputs.runner_os }}`
-            - **UI Architecture:** `Pure Red Bento V6 (Zero Legacy UI + Native Red Modals + Deep Version Sync)`
-            - **CPU Target:** `${{ inputs.cpu_target }}` (`-O3` + Hardware Atomics)
-            - **Frame Pacing Mode:** `${{ inputs.frame_pacing }}`
-            - **FSR-Aware Dynamic Hotbar Fix:** `Enabled`
+          tag_name: clean-hotbarfix-v${{ github.run_number }}
+          name: "Witch Clean (Hotbar Fix Only) #${{ github.run_number }}"
           files: artifacts/*.ipa
-
-      - name: 10. ส่งบันทึกข้อผิดพลาดขึ้นหน้า Releases กรณีบิลด์ไม่ผ่าน
-        if: failure()
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: debug-log-${{ github.run_number }}
-          name: "Build Error Log #${{ github.run_number }}"
-          prerelease: true
-          body_path: /tmp/error-summary.txt
